@@ -4,57 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.Closeable
-import java.io.DataInputStream
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.concurrent.thread
 
 class DriveShelfTest {
-    private data class Reply(val status: Int, val data: ByteArray) {
-        constructor(json: JSONObject) : this(200, json.toString().toByteArray())
-    }
-
-    private class DriveStub(private val replies: List<Reply>) : Closeable {
-        private val server = ServerSocket(0, 12, InetAddress.getByName("127.0.0.1"))
-        val requests = CopyOnWriteArrayList<String>()
-        val bodies = CopyOnWriteArrayList<ByteArray>()
-        val shelf = DriveShelf({ "test-user" }, origin = "http://127.0.0.1:${server.localPort}")
-        private val handler = thread(isDaemon = true) {
-            for (reply in replies) {
-                val socket = try { server.accept() } catch (_: java.net.SocketException) { return@thread }
-                socket.use {
-                    val input = DataInputStream(socket.getInputStream().buffered())
-                    @Suppress("DEPRECATION") fun line() = input.readLine().orEmpty()
-                    val request = StringBuilder(URLDecoder.decode(line(), "UTF-8"))
-                    var size = 0
-                    while (true) {
-                        val h = line()
-                        if (h.isEmpty()) break
-                        request.append('\n').append(h)
-                        if (h.startsWith("Content-Length:", true)) size = h.substringAfter(':').trim().toInt()
-                    }
-                    val bytes = ByteArray(size)
-                    input.readFully(bytes)
-                    bodies.add(bytes)
-                    requests.add(request.toString())
-                    val out = socket.getOutputStream()
-                    out.write("HTTP/1.1 ${reply.status} Result\r\nContent-Length: ${reply.data.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                    out.write(reply.data)
-                }
-            }
-        }
-        override fun close() { server.close(); handler.join(3000) }
-    }
+    private val ShelfHttpStub.shelf get() = DriveShelf({ "test-user" }, origin = origin)
 
     private fun page(vararg files: JSONObject) = JSONObject().put("items", JSONArray(files.toList()))
     private fun file(id: String) = JSONObject().put("id", id).put("createdDate", "2026-01-01T00:00:00Z")
-    private val empty = Reply(page())
+    private val empty = ShelfReply(page())
 
     @Test fun discoversBooksAcrossPagesAndVerifiesDownloadedContent() {
         val bytes = "다음 폰에서 이어 읽기".toByteArray()
@@ -62,11 +21,11 @@ class DriveShelfTest {
         val book = ShelfBook(hash, "책.txt", bytes.size.toLong())
         val f = file("bookId").put("title", book.name).put("fileSize", book.size.toString())
             .put("properties", JSONArray().put(JSONObject().put("key", "prKey").put("value", hash)))
-        val found = Reply(page(f))
+        val found = ShelfReply(page(f))
         val tmp = File.createTempFile("drive-test", ".txt")
         try {
-            DriveStub(listOf(Reply(page().put("nextPageToken", "next")), found, found, Reply(200, bytes),
-                found, Reply(200, ByteArray(bytes.size)))).use { test ->
+            ShelfHttpStub(listOf(ShelfReply(page().put("nextPageToken", "next")), found, found, ShelfReply(200, bytes),
+                found, ShelfReply(200, ByteArray(bytes.size)))).use { test ->
                 assertEquals(listOf(book), test.shelf.list())
                 test.shelf.download(book, tmp)
                 assertArrayEquals(bytes, tmp.readBytes())
@@ -86,9 +45,9 @@ class DriveShelfTest {
             val record = SyncRecord(UUID.randomUUID().toString(), SyncPoint(1, 37, .4f, ""))
             val tag = "\"v1\""
             val pos = file("posId").put("etag", tag).put("description", record.encode())
-            val revision = Reply(page(pos))
-            DriveStub(listOf(empty, Reply(page(file("folderId"))), Reply(JSONObject().put("fileSize", input.length())),
-                revision, revision, Reply(412, byteArrayOf()))).use { test ->
+            val revision = ShelfReply(page(pos))
+            ShelfHttpStub(listOf(empty, ShelfReply(page(file("folderId"))), ShelfReply(JSONObject().put("fileSize", input.length())),
+                revision, revision, ShelfReply(412, byteArrayOf()))).use { test ->
                 test.shelf.upload(book, input)
                 val sent = test.bodies[2].toString(Charsets.UTF_8)
                 for (expected in listOf(book.name, book.hash, "folderId", input.readText())) assertTrue(sent.contains(expected))
