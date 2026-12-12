@@ -59,6 +59,9 @@ import com.ggumtak.readeraplus.reader.extras.Josa
 import com.ggumtak.readeraplus.render.DeviceClass
 import com.ggumtak.readeraplus.settings.LibraryListMode
 import com.ggumtak.readeraplus.settings.LibrarySort
+import com.ggumtak.readeraplus.sync.ReadingSync
+import com.ggumtak.readeraplus.sync.CloudBooks
+import com.ggumtak.readeraplus.sync.ShelfIO
 import com.ggumtak.readeraplus.settings.Settings
 import com.ggumtak.readeraplus.ui.kit.Ink
 import com.ggumtak.readeraplus.ui.kit.InkListView
@@ -92,6 +95,7 @@ import com.ggumtak.readeraplus.update.AppUpdater
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -418,6 +422,7 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
         val app = Settings.app
         listMode = app.libraryListMode
         sort = app.librarySort
+        if (sort == LibrarySort.MANUAL || ReadingSync.orderPending(this)) refreshOrder()
         showModeButton() // a restored backup may have changed the view
         applyPaging(ListPaging.paged(app.listPaging))
         val access = hasStorageAccess()
@@ -1160,14 +1165,14 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
                 }.onFailure { showError(it) }
             } else {
                 val known = collectionMembers
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val books = Library.books(LibraryQuery(s, g, q), so)
-                        val members = known ?: collectionMemberIds()
-                        val now = System.currentTimeMillis()
-                        members to books.map { BookRow.of(it, it.id in members, now) }
-                    }
+                fun rows(active: () -> Boolean): Pair<Set<Long>, List<BookRow>> {
+                    val books = Library.books(LibraryQuery(s, g, q), so, active)
+                    val members = known ?: collectionMemberIds()
+                    val now = System.currentTimeMillis()
+                    return members to books.map { BookRow.of(it, it.id in members, now) }
                 }
+                val result = if (so == LibrarySort.MANUAL) ShelfIO.read(::rows)
+                    else withContext(Dispatchers.IO) { runCatching { rows { isActive } } }
                 handler.removeCallbacks(loadingRunnable)
                 loadedOnce = true
                 result.onSuccess { (members, rows) ->
@@ -1420,7 +1425,8 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
             shelf == Shelf.FOLDERS || shelf == Shelf.FORMATS
         val noAccess = !hasAccess && noSearch && storageShelf && group == null
         if (noAccess) {
-            msg = "책을 찾으려면 ‘모든 파일 접근’을 허용하세요."
+            msg = if (CloudBooks.enabled(this)) "동기화한 책을 받거나 이 기기에서 파일을 여세요."
+            else "책을 찾으려면 ‘모든 파일 접근’을 허용하세요."
             buttons += "권한 허용" to { requestStorageAccess() }
             buttons += "스캔 폴더 추가" to { pickTree() }
             buttons += "파일 열기" to { openFilePicker() }
@@ -1437,6 +1443,9 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
                     else -> Unit
                 }
             }
+        }
+        if (noSearch && group == null && shelf in listOf(Shelf.ALL, Shelf.READING_NOW)) {
+            buttons.add(0, syncLabel() to { SettingsActivity.open(this, SettingsActivity.PAGE_SYNC) })
         }
         // The no-access message has the panel's buttons: the panel hides meanwhile (same pass, one redraw).
         setNoAccessShown(noAccess)
@@ -1773,7 +1782,7 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
         if (shelf == Shelf.TRASH && hasTrashItems()) items += MenuItem("휴지통 비우기", R.drawable.ic_delete_forever) { confirmEmptyTrash() }
         items += MenuItem("파일 열기", R.drawable.ic_file_open, groupStart = items.isNotEmpty()) { openFilePicker() }
         // Books received there are in the database when this screen resumes: onResume reloads the list and counts.
-        items += MenuItem("동기화 서재", R.drawable.ic_library_books) { SettingsActivity.open(this, SettingsActivity.PAGE_SYNC) }
+        items += MenuItem(syncLabel(), R.drawable.ic_library_books) { SettingsActivity.open(this, SettingsActivity.PAGE_SYNC) }
         items += MenuItem("Wi-Fi로 책 받기", R.drawable.ic_wifi_receive) { SettingsActivity.open(this, SettingsActivity.PAGE_WIFI) }
         // "지금 스캔", as the row of 설정 → 책 스캔 that does the same.
         items += MenuItem("지금 스캔", R.drawable.ic_refresh, groupStart = true) { manualScan() }
@@ -1782,13 +1791,50 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
         popupMenu(anchor, items, 260)
     }
 
+    private fun syncLabel() = when {
+        CloudBooks.enabled(this) -> "동기화 서재에서 이어 읽기"
+        ReadingSync.user(this) != null -> "동기화 서재 · 위치만"
+        else -> "동기화 서재 연결"
+    }
+
+    private fun refreshOrder() {
+        if (!CloudBooks.supportsFiles(this)) return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { ReadingSync.refreshOrder(applicationContext) } }
+            if (result.getOrNull() == true && sort == LibrarySort.MANUAL && resumed) reload()
+            if (result.isFailure && resumed) toast("기기에 저장된 순서입니다. 동기화 서재에서 다시 시도하세요.")
+        }
+    }
+
+    internal fun placed(position: Int) {
+        sort = LibrarySort.MANUAL
+        Settings.saveApp(Settings.app.copy(librarySort = sort))
+        if (shelf != Shelf.ALL || group != null) selectShelf(Shelf.ALL)
+        if (searchOpen) closeSearch(reloadAfter = false)
+        reload(scrollTop = true)
+        toast("내 순서 · ${position}번째로 옮겼습니다")
+        refreshOrder()
+    }
+
+    internal fun moveFirst(book: Book) {
+        val owner = ReadingSync.owner(this)
+        queueWrite("순서를 바꾸지 못했습니다", done = {
+            sort = LibrarySort.MANUAL
+            Settings.saveApp(Settings.app.copy(librarySort = sort))
+            if (shelf == Shelf.READING_NOW) selectShelf(Shelf.ALL)
+            toast("내 순서 맨 앞으로 옮겼습니다")
+            refreshOrder()
+        }) { ReadingSync.moveFirst(applicationContext, book, owner) }
+    }
+
     private fun chooseSort() {
         val options = LibrarySort.entries
-        chooser("정렬", options.map { it.label }, sort.ordinal) { i ->
+        chooser("정렬", options.map { if (it == LibrarySort.MANUAL) "내 순서 · 책 메뉴에서 변경" else "자동 · ${it.label}" }, sort.ordinal) { i ->
             val s = options[i]
             if (s == sort) return@chooser
             sort = s
             Settings.saveApp(Settings.app.copy(librarySort = s))
+            if (s == LibrarySort.MANUAL) refreshOrder()
             reload(scrollTop = true)
         }
     }

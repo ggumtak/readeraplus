@@ -380,6 +380,7 @@ internal object LibrarySql {
             LibrarySort.ADDED -> "added_at DESC, id DESC"
             LibrarySort.SIZE -> "size DESC, title COLLATE NOCASE, id"
             LibrarySort.PROGRESS -> "progress DESC, last_read_at DESC, id DESC"
+            LibrarySort.MANUAL -> "title COLLATE NOCASE, id"
         }
     }
 

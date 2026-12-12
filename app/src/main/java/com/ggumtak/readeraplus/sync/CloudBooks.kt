@@ -25,17 +25,25 @@ internal object CloudBooks {
         check(it.supportsBooks && it.device == prefs(c).getString("account", null) && enabled(c))
     }
 
+    fun retryUploads(c: Context) {
+        val p = prefs(c)
+        val edit = p.edit()
+        p.all.keys.filter { it.startsWith("uploaded.") }.forEach { edit.remove(it) }
+        edit.putString("fileStatus", "원본 책을 다시 열면 저장소를 확인합니다.").apply()
+    }
+
     fun onOpen(c: Context, book: Book, hash: String, owner: String) {
         if (!enabled(c)) return
         val p = prefs(c)
-        p.edit().putString("path.$hash", book.path).apply()
         if (p.getBoolean("uploaded.$hash", false)) return
         uploads.execute {
             if (!enabled(c) || owner != p.getString("account", null) || p.getBoolean("uploaded.$hash", false)) return@execute
             val file = File(book.path)
             try {
                 val name = LanNames.sanitize(book.fileName) ?: return@execute
-                val cloud = FileShelf.open(c, account(c)) { enabled(c) && p.getString("account", null) == owner }
+                val account = account(c)
+                check(account.device == owner)
+                val cloud = FileShelf.open(c, account) { enabled(c) && p.getString("account", null) == owner }
                 val item = ShelfBook(hash, name, file.length())
                 val snapshot = File.createTempFile("sync-upload-", ".part", c.cacheDir)
                 try {
@@ -47,49 +55,94 @@ internal object CloudBooks {
                     if (!enabled(c) || p.getString("account", null) != owner) return@execute
                     cloud.upload(item, snapshot)
                 } finally { snapshot.delete() }
-                if (owner == p.getString("account", null)) p.edit().putBoolean("uploaded.$hash", true)
-                    .putString("fileStatus", "$name · 업로드 완료").apply()
+                ReadingSync.owned(c, owner) {
+                    if (enabled(c)) p.edit().putBoolean("uploaded.$hash", true)
+                        .putString("fileStatus", "$name · 업로드 완료").apply()
+                }
             } catch (_: Exception) {
-                if (owner == p.getString("account", null)) p.edit().putString("fileStatus", "책 파일을 보내지 못했습니다. 연결 후 책을 다시 열면 재시도합니다.").apply()
+                runCatching {
+                    ReadingSync.owned(c, owner) {
+                        if (enabled(c)) p.edit().putString("fileStatus", "책 파일을 보내지 못했습니다. 연결 후 책을 다시 열면 재시도합니다.").apply()
+                    }
+                }
             }
         }
     }
 
-    fun list(c: Context): List<ShelfBook> = FileShelf.open(c, account(c)).list()
+    data class Entry(val item: ShelfBook, val local: Library.Candidate?, val owner: String)
 
-    private fun matches(file: File, item: ShelfBook): Boolean {
-        if (!file.isFile || file.length() != item.size) return false
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                digest.update(buffer, 0, n)
-            }
-        }
-        return digest.digest().hex() == item.hash
-    }
-
-    fun fetch(c: Context, item: ShelfBook): Book {
+    fun list(c: Context, active: () -> Boolean = { true }): List<Entry> {
         val a = account(c)
+        fun allowed() = active() && enabled(c) && ReadingSync.owner(c) == a.device
+        check(allowed())
+        val items = FileShelf.open(c, a, ::allowed).list().distinctBy { it.hash }
+        val wanted = items.associateBy { it.hash }
+        val sizes = items.mapTo(hashSetOf()) { it.size }
+        val snapshot = ShelfSnapshot(a.device, ::allowed)
+        val found = HashMap<String, Library.Candidate>()
+        if (items.isNotEmpty()) for (row in Library.candidates()) {
+            check(allowed())
+            if (row.size !in sizes) continue
+            val hash = snapshot.hash(row.path, row.size) ?: continue
+            if (wanted[hash]?.size == row.size) found.putIfAbsent(hash, row)
+            if (found.size == items.size) break
+        }
+        val ranks = ReadingSync.order(c).keys().withIndex().associate { it.value to it.index }
+        val result = items.sortedWith(compareBy({ ranks[it.hash] ?: Int.MAX_VALUE }, { it.name }))
+            .map { Entry(it, found[it.hash], a.device) }
+        check(allowed() && account(c).device == a.device)
+        return result
+    }
+
+    @Synchronized
+    fun fetch(c: Context, entry: Entry, active: () -> Boolean = { true }): Book {
+        val item = entry.item
+        val a = account(c)
+        check(a.device == entry.owner)
         val p = prefs(c)
+        fun allowed() = active() && enabled(c) && ReadingSync.owner(c) == a.device
         val dir = LibraryImport.booksDir(c)
-        val known = p.getString("path.${item.hash}", null)?.let(::File)
-        val existing = listOfNotNull(known, File(dir, item.name)).firstOrNull { matches(it, item) }
-        val file = existing ?: run {
+        val transfer = ShelfSnapshot(a.device, ::allowed)
+        // Display hints only select the first candidate. Always re-hash before reuse.
+        fun existing(rows: List<Library.Candidate>): Book? {
+            val hint = entry.local?.let { rows.firstOrNull { row -> row.id == it.id } }
+            fun verified(row: Library.Candidate): Book? {
+                check(allowed())
+                if (!transfer.matches(row.path, item)) return null
+                val book = Library.book(row.id) ?: return null
+                check(allowed())
+                return book.takeIf { !it.trashed && it.path == row.path }
+            }
+            if (hint != null) verified(hint)?.let { return it }
+            for (row in rows) if (row !== hint) verified(row)?.let { return it }
+            return null
+        }
+        check(allowed())
+        val generation = Library.notesGen
+        val candidates = Library.candidates(item.size)
+        existing(candidates)?.let { return it }
+        val part = File.createTempFile(BookCopies.IMPORT_PREFIX, BookCopies.PART_SUFFIX, dir)
+        try {
             val free = dir.usableSpace
             check(free == 0L || item.size <= free - 8L * 1024 * 1024) { "저장 공간이 부족합니다." }
-            val part = File.createTempFile(BookCopies.IMPORT_PREFIX, BookCopies.PART_SUFFIX, dir)
-            try {
-                FileShelf.open(c, a) { enabled(c) && p.getString("account", null) == a.device }.download(item, part)
-                check(account(c).device == a.device)
-                BookCopies.settle(part, dir, item.name)
-            } finally { part.delete() }
-        }
-        check(account(c).device == a.device)
-        val book = checkNotNull(Library.addOrUpdateFile(file))
-        p.edit().putString("path.${item.hash}", file.absolutePath).putBoolean("uploaded.${item.hash}", true).apply()
-        return book
+            FileShelf.open(c, a, ::allowed).download(item, part)
+            // Both providers verify the streamed byte count and SHA-256 before returning.
+            check(allowed() && part.length() == item.size)
+            // A scan/import can finish during the transfer. No second library scan on
+            // the common empty, unchanged candidate set.
+            if (generation != Library.notesGen || candidates.isNotEmpty()) {
+                existing(if (generation != Library.notesGen) Library.candidates(item.size) else candidates)
+                    ?.let { return it }
+            }
+            return ReadingSync.owned(c, a.device) {
+                check(allowed())
+                // A missing library path may belong to another edition. Reserve it even when
+                // the file no longer exists, and bypass name + size move inference on import.
+                val file = BookCopies.place(part, dir, item.name) { Library.bookByPath(it.absolutePath) != null }
+                val book = checkNotNull(Library.addOrUpdate(file, explicit = true, detectMove = false))
+                p.edit().putBoolean("uploaded.${item.hash}", true).apply()
+                book
+            }
+        } finally { part.delete() }
     }
 }

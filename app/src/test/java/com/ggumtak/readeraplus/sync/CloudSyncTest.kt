@@ -63,9 +63,29 @@ class CloudSyncTest {
             original.writeText("두 번째 기기에서 같은 문장으로 이어 읽기.".repeat(2000))
             val hash = MessageDigest.getInstance("SHA-256").digest(original.readBytes()).hex()
             val book = ShelfBook(hash, "새 책.txt", original.length())
+            val fromA = ShelfOrder().front(hash, book.size)
+            val fromB = ShelfOrder().front("b".repeat(64), 101)
+            assertEquals(ShelfOrder(), second.syncOrder(ShelfOrder()))
+            first.syncOrder(fromA)
+            assertEquals(fromA.merge(fromB), second.syncOrder(fromB))
+            assertEquals(fromA.merge(fromB), first.syncOrder(fromA))
+            val shared = first.syncOrder(fromA)
+            val extra = "d".repeat(64)
+            val middle = shared.insert(extra, 11, listOf(shared.keys().first() to 101L))
+            val inserted = second.syncOrder(middle)
+            assertEquals(extra, first.syncOrder(shared).keys()[1])
+            assertEquals(inserted, first.syncOrder(middle))
             first.upload(book, original)
             first.upload(book, original)
             assertEquals(listOf(book), second.list())
+            second.download(book, restored)
+            assertArrayEquals(original.readBytes(), restored.readBytes())
+            val key = "/private/" + book.objectName
+            val saved = objects.getValue(key)
+            objects[key] = saved.first.copyOf(13) to saved.second
+            assertThrows(IllegalArgumentException::class.java) { second.download(book, restored) }
+            objects[key] = saved
+            assertThrows(IllegalStateException::class.java) { DavShelf(a) { false }.download(book, restored) }
             second.download(book, restored)
             assertArrayEquals(original.readBytes(), restored.readBytes())
             val doc = "pr1_$hash"

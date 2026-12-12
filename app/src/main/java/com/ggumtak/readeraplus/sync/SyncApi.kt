@@ -16,7 +16,14 @@ internal fun serverUrl(raw: String): String {
     return uri.toASCIIString()
 }
 
-internal fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
+private const val HEX = "0123456789abcdef"
+
+internal fun ByteArray.hex(): String = buildString(size * 2) {
+    for (byte in this@hex) {
+        append(HEX[(byte.toInt() ushr 4) and 15])
+        append(HEX[byte.toInt() and 15])
+    }
+}
 internal data class SyncAccount(val server: String, val user: String, val key: String, val device: String, val dav: Boolean = false, val drive: Boolean = false) {
     val supportsBooks get() = dav || drive
     companion object {

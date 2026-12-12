@@ -115,6 +115,12 @@ internal interface SelectableHolder {
 /** Box icon for a check state (static vectors: the platform check marks animate, a run of e-ink frames). */
 internal fun checkIcon(checked: Boolean): Int = if (checked) R.drawable.ic_check_box else R.drawable.ic_check_box_outline_blank
 
+// Recycled rows often have the same status, author and format. Avoid rebuilding
+// a TextView layout and emitting a text-change event for an unchanged string.
+private fun TextView.bindLabel(value: String) {
+    if (!value.contentEquals(text)) text = value
+}
+
 /** Sets the visibility unless the view already has it (no relayout request, no repaint for a no-op). */
 private fun View.show(visibility: Int) {
     if (this.visibility != visibility) this.visibility = visibility
@@ -295,6 +301,9 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
     private val more: ImageButton
     private var row: BookRow? = null
 
+    /** Icon currently set per action button (avoids re-inflating vector drawables on every bind). */
+    private val shownIcons = HashMap<ImageButton, Int>(8)
+
     init {
         root = ctx.vertical { layoutParams = AbsListView.LayoutParams(MATCH_PARENT, WRAP_CONTENT) }
         val card = ctx.horizontal {
@@ -336,6 +345,7 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
         val actionsRow = ctx.horizontal()
         fun btn(res: Int, desc: String, onClick: (BookRow) -> Unit): ImageButton =
             ctx.cardButton(actions, res, desc) { row?.let(onClick) }.apply {
+                shownIcons[this] = res // CardButton already installed the default drawable.
                 layoutParams = LinearLayout.LayoutParams(0, ctx.dp(48), 1f)
             }
         fav = btn(R.drawable.ic_star, Shelf.FAVORITES.label) { actions.toggleFlag(it, BookFlag.FAVORITE) }
@@ -358,12 +368,12 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
     fun bind(r: BookRow) {
         row = r
         val b = r.book
-        title.text = r.title
-        author.text = b.author
+        title.bindLabel(r.title)
+        author.bindLabel(b.author)
         author.show(if (b.author.isBlank()) View.GONE else View.VISIBLE)
-        meta.text = r.meta
+        meta.bindLabel(r.meta)
         progress.set(b.progress, r.opened)
-        percent.text = r.tag ?: r.percent
+        percent.bindLabel(r.tag ?: r.percent)
         setIcon(fav, if (b.favorite) R.drawable.ic_star_fill else R.drawable.ic_star)
         setIcon(toRead, if (b.toRead) R.drawable.ic_schedule_fill else R.drawable.ic_schedule)
         setIcon(haveRead, if (b.haveRead) R.drawable.ic_done_all_fill else R.drawable.ic_done_all)
@@ -384,9 +394,6 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
         coll.show(flags)
         more.show(if (selecting) View.INVISIBLE else View.VISIBLE)
     }
-
-    /** Icon currently set per action button (avoids re-inflating vector drawables on every bind). */
-    private val shownIcons = HashMap<ImageButton, Int>(8)
 
     private fun setIcon(button: ImageButton, res: Int) {
         if (shownIcons[button] == res) return
@@ -462,10 +469,10 @@ internal class CompactRowHolder(private val ctx: Context, private val actions: B
             minH = h
             line.minimumHeight = h
         }
-        title.text = r.title
-        sub.text = r.compactMeta()
+        title.bindLabel(r.title)
+        sub.bindLabel(r.compactMeta())
         progress.set(r.book.progress, r.opened)
-        percent.text = r.percent
+        percent.bindLabel(r.percent)
         showSelection()
         CoverLoader.bind(ctx, cover, r.book, ctx.canonCoverW(), ctx.canonCoverH())
     }
@@ -544,7 +551,7 @@ internal class GridCellHolder(private val ctx: Context, private val actions: Boo
     fun bind(r: BookRow, height: Int) {
         row = r
         setHeight(height)
-        title.text = r.title
+        title.bindLabel(r.title)
         val t = r.tag
         if (t == null) {
             progress.set(r.book.progress, r.opened)

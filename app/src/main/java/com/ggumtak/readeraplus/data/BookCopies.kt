@@ -64,12 +64,12 @@ internal object BookCopies {
      * that does not exist. Never replaces a file; returns the final file.
      */
     @Synchronized
-    fun place(tmp: File, dir: File, fileName: String): File {
+    fun place(tmp: File, dir: File, fileName: String, reserved: (File) -> Boolean = { false }): File {
         var n = 1
         while (true) {
             val target = File(dir, UriPaths.numberedName(fileName, n++))
             // ATOMIC_MOVE is rename(2), which replaces on POSIX: only this check under the lock keeps it safe.
-            if (target.exists()) continue
+            if (target.exists() || reserved(target)) continue
             try {
                 move(tmp, target)
                 return target

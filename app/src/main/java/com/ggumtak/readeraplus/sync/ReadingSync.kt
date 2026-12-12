@@ -3,9 +3,11 @@ package com.ggumtak.readeraplus.sync
 import android.content.Context
 import android.content.SharedPreferences
 import com.ggumtak.readeraplus.data.Book
+import com.ggumtak.readeraplus.data.Library
+import com.ggumtak.readeraplus.data.LibraryQuery
+import com.ggumtak.readeraplus.settings.LibrarySort
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ScheduledFuture
@@ -63,40 +65,139 @@ internal object ReadingSync {
         }
         AccountVault.save(c, account)
         invalidate()
-        prefs(c).edit().clear().putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
+        resetAccount(c).putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
             .putString("status", "연결됐습니다. 두 기기에서 같은 책 파일을 여세요.").commit()
     }
 
     private fun invalidate() {
         delayed.values.forEach { it.cancel(false) }
         delayed.clear()
+        parsed = null
         sessions.clear()
     }
 
     fun disconnect(c: Context) = serial {
         invalidate()
         AccountVault.clear(c)
-        prefs(c).edit().clear().commit()
+        resetAccount(c).commit()
     }
 
-    private fun document(c: Context, book: Book): String {
-        val f = File(book.path)
-        val cacheKey = "book." + book.id
-        val stamp = "${f.length()}:${f.lastModified()}:${f.absolutePath}"
-        val prefs = prefs(c)
-        if (prefs.getString("$cacheKey.stamp", null) == stamp) prefs.getString(cacheKey, null)?.let { return it }
-        val digest = MessageDigest.getInstance("SHA-256")
-        f.inputStream().buffered().use { input ->
-            val buf = ByteArray(65536)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
+    internal fun <T> owned(c: Context, owner: String, block: () -> T): T = serial {
+        check(prefs(c).getString("account", null) == owner)
+        block()
+    }
+
+    // Orders made before sign-in stay local. Never upload them to the next account.
+    private const val GUEST = "localOrder.v1"
+    private fun resetAccount(c: Context): SharedPreferences.Editor {
+        val guest = prefs(c).getString(GUEST, null)
+        return prefs(c).edit().clear().putString(GUEST, guest)
+    }
+
+    private const val ORDER = "order.v1"
+    private fun orderKey(c: Context) = if (owner(c) == null) GUEST else ORDER
+    private data class Parsed(val owner: String?, val raw: String, val order: ShelfOrder)
+    @Volatile private var parsed: Parsed? = null
+
+    fun order(c: Context): ShelfOrder {
+        val account = owner(c)
+        val raw = prefs(c).getString(if (account == null) GUEST else ORDER, null) ?: return ShelfOrder()
+        parsed?.let { if (it.owner == account && it.raw == raw) return it.order }
+        val result = ShelfOrder.decode(raw)
+        if (owner(c) == account) parsed = Parsed(account, raw, result)
+        return result
+    }
+
+    data class Placement(
+        val books: List<Book>, val index: Int, val account: String?, val prior: ShelfOrder, val generation: Long,
+    )
+
+    fun placement(c: Context, id: Long, account: String?, active: () -> Boolean): Placement {
+        val generation = Library.notesGen
+        val prior = order(c)
+        val books = Library.books(LibraryQuery(), LibrarySort.MANUAL, active)
+        val index = books.indexOfFirst { it.id == id }
+        check(index >= 0 && active() && generation == Library.notesGen && account == owner(c) && prior == order(c))
+        return Placement(books, index, account, prior, generation)
+    }
+
+    fun moveTo(c: Context, placement: Placement, target: Int, active: () -> Boolean) {
+        val books = placement.books
+        require(target in books.indices)
+        fun valid() = active() && placement.account == owner(c) && placement.generation == Library.notesGen
+        fun identity(b: Book): Pair<String, Long> {
+            check(valid())
+            val file = File(b.path)
+            check(file.length() == b.sizeBytes && file.lastModified() == b.modifiedAt)
+            return file.bookHash(::valid) to b.sizeBytes
         }
-        val doc = "pr1_" + digest.digest().hex()
-        prefs.edit().putString(cacheKey, doc).putString("$cacheKey.stamp", stamp).apply()
-        return doc
+        val (hash, size) = identity(books[placement.index])
+        // Walk backwards only as far as the first known neighbour. New prefix records
+        // are committed together with the explicit move, never one at a time.
+        val prefix = ArrayList<Pair<String, Long>>()
+        for (i in target - 1 downTo 0) {
+            val pair = identity(books[if (i >= placement.index) i + 1 else i])
+            prefix.add(pair)
+            if (pair.first in placement.prior.moves) break
+        }
+        val next = placement.prior.insert(hash, size, prefix.asReversed()).encode()
+        serial {
+            check(valid() && order(c) == placement.prior) { "서재가 변경됐습니다. 순서를 다시 확인하세요." }
+            check(prefs(c).edit().putString(orderKey(c), next)
+                .putBoolean("orderPending", CloudBooks.supportsFiles(c)).commit())
+        }
+    }
+
+    fun moveFirst(c: Context, book: Book, owner: String?) {
+        val file = File(book.path)
+        val hash = file.bookHash()
+        serial {
+            val p = prefs(c)
+            check(p.getString("account", null) == owner)
+            val next = order(c).front(hash, file.length())
+            check(p.edit().putString(orderKey(c), next.encode()).putBoolean("orderPending", CloudBooks.supportsFiles(c)).commit())
+        }
+    }
+
+    fun owner(c: Context) = prefs(c).getString("account", null)
+
+    /** Network work stays off the position queue. Merge again if a move arrived during the request. */
+    @Synchronized
+    fun refreshOrder(c: Context): Boolean {
+        if (!CloudBooks.supportsFiles(c)) return false
+        val a = AccountVault.read(c) ?: return false
+        val local = owned(c, a.device) { order(c) }
+        val remote = FileShelf.open(c, a) { owner(c) == a.device }.syncOrder(local)
+        return owned(c, a.device) {
+            val now = order(c)
+            val merged = now.merge(remote)
+            check(prefs(c).edit().putString(ORDER, merged.encode()).putBoolean("orderPending", merged != remote).commit())
+            now != merged
+        }
+    }
+
+    fun orderPending(c: Context) = prefs(c).getBoolean("orderPending", false)
+
+    fun sorted(c: Context, books: List<Book>, active: () -> Boolean = { true }): List<Book> {
+        val owner = owner(c)
+        val order = order(c)
+        if (order.moves.isEmpty() || books.size < 2) return books
+        val sizes = order.moves.values.mapTo(hashSetOf()) { it.size }
+        val p = prefs(c)
+        val snapshot = ShelfSnapshot(owner) { active() && p.getString("account", null) == owner }
+        // SQL already supplies title order. Bucket only the manually positioned subset.
+        val placed = HashMap<String, MutableList<Book>>()
+        val tail = ArrayList<Book>()
+        for (book in books) {
+            val hash = if (book.sizeBytes in sizes) snapshot.hash(book.path, book.sizeBytes) else null
+            if (hash != null && hash in order.moves) placed.getOrPut(hash) { ArrayList() }.add(book)
+            else tail.add(book)
+        }
+        check(active() && owner(c) == owner)
+        return buildList(books.size) {
+            for (key in order.keys()) placed[key]?.let { addAll(it) }
+            addAll(tail)
+        }
     }
 
     /** On the book-opening IO thread. Offline books still open at the local position. */
@@ -105,7 +206,7 @@ internal object ReadingSync {
         if (user(c) == null) return null
         return runCatching { serial {
             val account = AccountVault.read(c) ?: return@serial null
-            val doc = document(c, book)
+            val doc = "pr1_" + File(book.path).bookHash()
             val p = prefs(c)
             if (account.device != p.getString("account", null)) return@serial null
             if (account.supportsBooks) CloudBooks.onOpen(c, book, doc.removePrefix("pr1_"), account.device)
@@ -153,6 +254,7 @@ internal object ReadingSync {
                 val p = prefs(c)
                 if (p.getString("account", null) != session.accountId || !sessions.containsKey(session)) return@execute
                 val account = AccountVault.read(c) ?: return@execute
+                if (account.device != session.accountId) return@execute
                 if (p.contains("pending.${session.document}")) flush(c, session.document)
                 if (p.contains("pending.${session.document}")) return@execute
                 val remote = if (account.supportsBooks) FileShelf.open(c, account).readProgress(session.document).first
@@ -170,6 +272,7 @@ internal object ReadingSync {
         val p = prefs(c)
         try {
             val account = AccountVault.read(c) ?: return
+            check(account.device == p.getString("account", null))
             reconcile(c, p, account, doc)
         } catch (_: Exception) {
             message(c, "보낼 위치가 기기에 저장됐습니다. 연결 후 다시 시도할 수 있습니다.")
@@ -186,6 +289,19 @@ internal object ReadingSync {
         } else {
             for (key in docs) flush(c, key.removePrefix("pending."))
         }
+    }
+
+    fun conflicts(c: Context) = prefs(c).all.filterKeys { it.startsWith("conflict.pr1_") }
+        .map { (key, raw) -> key.removePrefix("conflict.").substringBefore('.') to SyncRecord.decode(raw as String) }
+
+    fun restore(c: Context, doc: String, record: SyncRecord) = serial {
+        val p = prefs(c)
+        val a = checkNotNull(AccountVault.read(c))
+        check(a.device == owner(c) && !p.contains("pending.$doc"))
+        check(SyncRecord.decode(p.getString("conflict.$doc.${record.id}", null)!!) == record)
+        val entry = JSONObject().put("base", p.getString("base.$doc", "")).put("record", record.encode())
+        check(p.edit().putString("pending.$doc", entry.toString()).commit())
+        reconcile(c, p, a, doc)
     }
 
     private fun reconcile(c: Context, p: SharedPreferences, account: SyncAccount, doc: String): SyncRecord? {
@@ -216,6 +332,10 @@ internal object ReadingSync {
             Replay.ACKNOWLEDGE -> local
             Replay.KEEP_REMOTE -> remote
         }
+        // A concurrent edit is recoverable even after the server position has been opened.
+        if (decision == Replay.KEEP_REMOTE) {
+            check(p.edit().putString("conflict.$doc.${local.id}", local.encode()).commit())
+        }
         val base = accepted?.id.orEmpty()
         for (session in sessions.keys.toList()) {
             if (session.document == doc) {
@@ -224,7 +344,11 @@ internal object ReadingSync {
         }
         val status = if (decision == Replay.KEEP_REMOTE) "다른 기기에서도 위치가 바뀌었습니다. 책을 다시 열면 서버 위치에서 이어집니다."
             else "마지막 읽은 위치를 동기화했습니다."
-        p.edit().remove(key).remove("attempt.$doc").putString("base.$doc", base).putString("status", status).commit()
+        val edit = p.edit()
+        if (decision != Replay.KEEP_REMOTE) {
+            edit.remove("conflict.$doc.${local.id}")
+        }
+        edit.remove(key).remove("attempt.$doc").putString("base.$doc", base).putString("status", status).commit()
         return accepted
     }
 }

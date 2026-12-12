@@ -1,0 +1,4 @@
+e893bd4
+pulseBeforeRelease=false callerStack=[java.base@17.0.21.1/java.util.concurrent.CompletableFuture.join(CompletableFuture.java:2117), app//com.ggumtak.readeraplus.sync.ShelfIO.run(ShelfIO.kt:34)]
+5bba4ef
+pulseBeforeRelease=true callerStack=[]

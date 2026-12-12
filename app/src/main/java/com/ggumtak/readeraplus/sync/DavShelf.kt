@@ -8,7 +8,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import java.util.Base64
 
 internal data class ShelfBook(val hash: String, val name: String, val size: Long) {
@@ -100,6 +99,23 @@ internal class DavShelf(private val account: SyncAccount, private val allowTrans
 
     override fun list(): List<ShelfBook> = manifest().books
 
+    // Keep v1 catalogs untouched: older clients rewrite them on every upload.
+    override fun syncOrder(local: ShelfOrder): ShelfOrder {
+        val path = "PureReader-order-v1.json"
+        val limit = 4 * 1024 * 1024
+        repeat(5) {
+            val (value, tag) = readJson(path, limit)
+            check(value == null || tag != null)
+            val remote = value?.let { ShelfOrder.decode(it.toString()) } ?: ShelfOrder()
+            val merged = remote.merge(local)
+            if (merged == remote) return remote
+            val bytes = merged.encode().toByteArray()
+            require(bytes.size <= limit)
+            if (put(path, bytes.inputStream(), bytes.size.toLong(), tag, "application/json")) return merged
+        }
+        throw IOException("Order changed")
+    }
+
     fun connect() {
         val current = manifest()
         if (current.etag == null) {
@@ -119,9 +135,10 @@ internal class DavShelf(private val account: SyncAccount, private val allowTrans
 
     override fun upload(book: ShelfBook, input: File) {
         var snapshot = manifest()
-        if (snapshot.books.any { it.hash == book.hash }) return
+        val target = snapshot.books.firstOrNull { it.hash == book.hash } ?: book
+        require(target.size == book.size)
         require(input.length() == book.size)
-        val head = open(book.objectName, "HEAD")
+        val head = open(target.objectName, "HEAD")
         val exists = try {
             when (head.responseCode) {
                 200 -> { require(head.contentLengthLong == book.size); true }
@@ -130,7 +147,7 @@ internal class DavShelf(private val account: SyncAccount, private val allowTrans
             }
         } finally { head.disconnect() }
         if (!exists) input.inputStream().use { source ->
-            put(book.objectName, source, book.size, null, "application/octet-stream")
+            put(target.objectName, source, book.size, null, "application/octet-stream")
         }
         repeat(5) {
             if (snapshot.books.any { it.hash == book.hash }) return
@@ -151,23 +168,7 @@ internal class DavShelf(private val account: SyncAccount, private val allowTrans
             if (conn.responseCode != 200) throw SyncHttpError(conn.responseCode)
             val length = conn.contentLengthLong
             require(length < 0 || length == book.size)
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            conn.inputStream.use { input ->
-                target.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        check(allowTransfer())
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        require(total <= book.size)
-                        digest.update(buf, 0, n)
-                        out.write(buf, 0, n)
-                    }
-                }
-            }
-            require(total == book.size && digest.digest().hex() == book.hash)
+            conn.inputStream.use { it.receiveVerified(book, target, allowTransfer) }
         } finally { conn.disconnect() }
     }
 }

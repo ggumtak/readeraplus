@@ -108,6 +108,8 @@ internal fun LibraryActivity.bookMenu(
         }
         // 편집 first: the title, author and series straight from ⋮ (user, 2026-10-06), not via 책 정보.
         item("책 정보 편집", R.drawable.ic_edit) { editInfo(b) }
+        item("내 순서 위치 지정", R.drawable.ic_sort) { choosePosition(b) }
+        item("내 순서 맨 앞으로", R.drawable.ic_sort) { moveFirst(b) }
         item("컬렉션에 추가", R.drawable.ic_library_books) { collectionsDialog(b) }
         item("독서 노트", R.drawable.ic_format_quote) { NotesActivity.open(this, NotesTab.ALL, b.id) }
         item("책 정보", R.drawable.ic_info) { documentInfo(b) }

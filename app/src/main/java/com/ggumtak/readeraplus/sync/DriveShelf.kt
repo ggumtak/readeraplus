@@ -6,7 +6,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.UUID
 
 /** Drive v2 exposes a file ETag for optimistic position updates. Private properties identify our files across devices. */
@@ -51,7 +50,7 @@ internal class DriveShelf(
         JSONObject().put("key", key).put("value", value).put("visibility", "PRIVATE")
 
     private fun search(kind: String, key: String? = null): List<JSONObject> {
-        require(kind in setOf("root", "places", "book", "position"))
+        require(kind in setOf("root", "places", "book", "position", "order1"))
         require(key == null || key.matches(Regex("[A-Za-z0-9_]+")))
         fun has(k: String, v: String) = "properties has { key='$k' and value='$v' and visibility='PRIVATE' }"
         var query = "trashed = false and 'me' in owners and " + has("pureReader", kind)
@@ -159,24 +158,42 @@ internal class DriveShelf(
         val c = connection("/drive/v2/files/${id(f)}?alt=media", "GET")
         try {
             if (c.responseCode != 200) throw SyncHttpError(c.responseCode)
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            c.inputStream.use { input ->
-                target.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        check(allow())
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        require(total <= book.size)
-                        digest.update(buf, 0, n)
-                        output.write(buf, 0, n)
-                    }
-                }
-            }
-            require(total == book.size && digest.digest().hex() == book.hash)
+            c.inputStream.use { it.receiveVerified(book, target, allow) }
         } finally { c.disconnect() }
+    }
+
+    // Drive permits concurrent creates. Merge every duplicate and conditionally update only
+    // the canonical row for each hash. A retry after a lost response is a no-op.
+    override fun syncOrder(local: ShelfOrder): ShelfOrder {
+        repeat(4) {
+            val rows = search("order1")
+            val existing = HashMap<String, JSONObject>()
+            val latest = HashMap<String, Move>()
+            for (row in rows) {
+                val move = ShelfOrder.decode(row.getString("description")).moves.values.single()
+                val hash = key(row)
+                require(move.hash == hash)
+                existing.putIfAbsent(hash, row)
+                latest[hash] = maxOf(latest[hash] ?: move, move, ShelfOrder.byTime)
+            }
+            val remote = ShelfOrder(latest)
+            val merged = remote.merge(local)
+            if (merged == remote) return remote
+            val parent by lazy { folder("places") }
+            try {
+                for ((hash, move) in merged.moves) {
+                    if (remote.moves[hash] == move) continue
+                    val row = existing[hash]
+                    val obj = if (row == null) metadata("order-$hash.json", "order1", hash, parent) else JSONObject()
+                    obj.put("description", ShelfOrder(mapOf(hash to move)).encode())
+                    send(obj, row?.let(::id), row?.getString("etag"))
+                }
+                return merged
+            } catch (e: SyncHttpError) {
+                if (e.status != 412 && e.status != 404) throw e
+            }
+        }
+        error("Order changed")
     }
 
     override fun readProgress(doc: String): Pair<SyncRecord?, String?> {
