@@ -113,7 +113,9 @@ class DriveFlowTest : OfflineFlow() {
             val start = shadowOf(parent.get()).nextStartedActivityForResult
             check(start.intent.component?.className == DriveConnectActivity::class.java.name)
             var child = Robolectric.buildActivity(DriveConnectActivity::class.java, start.intent).setup()
-            if (!connected) {
+            if (step == "MISSING") {
+                child.get().finish()
+            } else if (!connected) {
                 val account = shadowOf(child.get()).nextStartedActivityForResult.requestCode
                 if (step == "EMPTY" && !control) {
                     child.recreate()
@@ -162,7 +164,8 @@ class DriveFlowTest : OfflineFlow() {
                 parent.get().shot("after-" + step)
             } else {
                 check(ReadingSync.owner(c) == null || connected)
-                if (!connected) parent.get().shot("after-" + step)
+                if (connected) check("기존 연결 정보" in shown && "연결됐습니다" !in shown)
+                else parent.get().shot("after-" + step)
                 parent.recreate()
                 check(visible())
                 parent.get().onBackPressed()
@@ -176,6 +179,7 @@ class DriveFlowTest : OfflineFlow() {
         attempt("EMPTY", "계정 정보가 비어")
         attempt("CONSENT", "권한 요청이 완료되지")
         if (control) return
+        attempt("MISSING", "연결이 중단")
         attempt("CANCELED_DATA", "권한 요청이 완료되지")
         attempt("LOST", "연결이 중단")
         attempt("API", "앱 설정")

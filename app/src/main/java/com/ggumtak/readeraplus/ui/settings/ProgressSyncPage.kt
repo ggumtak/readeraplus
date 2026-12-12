@@ -44,7 +44,8 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private fun render() {
         body.removeAllViews()
         val connected = ReadingSync.user(ctx) != null
-        DriveIssue.last(ctx)?.let { issue ->
+        val issue = DriveIssue.last(ctx)
+        if (issue != null) {
             val notice = ctx.warning(issue.text).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
@@ -57,7 +58,9 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         }
         if (connected) body.section("이어서 읽기")
         else body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))
-        status = ctx.note(ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }).also(body::addView)
+        val message = if (issue != null && connected) "기존 연결 정보와 전송 대기 기록을 유지했습니다."
+            else ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }
+        status = ctx.note(message).also(body::addView)
         cancel = ctx.textButton("취소") {
             transferJob?.cancel()
             transferJob = null
