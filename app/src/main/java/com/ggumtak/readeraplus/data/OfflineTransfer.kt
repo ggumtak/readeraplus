@@ -11,6 +11,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
+import java.security.MessageDigest
 
 /** Manual transfer only. Nothing is opened by Application, a library query or a background scheduler. */
 internal object OfflineTransfer {
@@ -20,10 +21,15 @@ internal object OfflineTransfer {
     private const val PARTS = "offline-incoming"
     private const val LIBRARY = "offline-books"
 
-    internal class Original(val file: File, val size: Long, val title: String)
+    // Only the preview holds these checksums (128 KiB per GiB). They never enter the archive.
+    private const val BLOCK = 256 * 1024
+    internal class Original(val file: File, val size: Long, val title: String, val modified: Long) {
+        val checksums = ByteArray((((size - 1) / BLOCK + 1) * 32).toInt())
+    }
     class Export internal constructor(
         internal val header: ByteArray, internal val originals: Map<String, Original>,
-        val missing: List<String>, val excluded: List<String>, internal val sameOwner: () -> Boolean,
+        val missing: List<String>, val excluded: List<String>, internal val context: Context,
+        internal val sameOwner: () -> Boolean,
     ) {
         val count = originals.size
         val titles = originals.values.map { it.title }
@@ -86,7 +92,8 @@ internal object OfflineTransfer {
         val originals = linkedMapOf<String, Original>()
         val rows = ArrayList<BackupBook>()
         val byPath = HashMap<String, String>()
-        val scratch = ByteArray(65536)
+        val scratch = ByteArray(BLOCK)
+        val digest = MessageDigest.getInstance("SHA-256")
         val folders = JSONObject()
         val groups = HashMap<File, String>()
         val used = HashSet<String>()
@@ -105,14 +112,20 @@ internal object OfflineTransfer {
                 excluded.add(label)
                 continue
             }
+            val original = Original(file, book.size, label, book.mtime)
+            var offset = 0
             val hash = try {
-                file.bookHash(active, scratch)
+                file.bookHash(active, scratch) { n ->
+                    check(offset < original.checksums.size) { CHANGED }
+                    digest.update(scratch, 0, n)
+                    offset += digest.digest(original.checksums, offset, 32)
+                }
             } catch (_: IOException) {
                 missing.add(label)
                 continue
             }
-            check(file.length() == book.size && file.lastModified() == book.mtime) { CHANGED }
-            if (originals.putIfAbsent(hash, Original(file, book.size, label)) == null) {
+            check(offset == original.checksums.size && file.length() == book.size && file.lastModified() == book.mtime) { CHANGED }
+            if (originals.putIfAbsent(hash, original) == null) {
                 val parent = checkNotNull(file.parentFile)
                 folders.put(hash, groups.getOrPut(parent) { group(parent, used) })
             }
@@ -135,21 +148,37 @@ internal object OfflineTransfer {
         val bytes = OfflineArchive.encode(data, active)
         check(active() && owner == ReadingSync.owner(context)) { CHANGED }
         val app = context.applicationContext
-        return Export(bytes, originals, missing, excluded) { ReadingSync.owner(app) == owner }
+        return Export(bytes, originals, missing, excluded, app) { ReadingSync.owner(app) == owner }
     }
 
     fun write(plan: Export, output: OutputStream, active: () -> Boolean) {
-        check(active() && plan.count > 0 && plan.sameOwner()) { CHANGED }
-        val buffer = ByteArray(65536)
+        fun valid() = active() && plan.sameOwner()
+        fun unchanged(b: Original) = b.file.isFile && b.file.length() == b.size && b.file.lastModified() == b.modified &&
+            !Files.isSymbolicLink(b.file.toPath()) && allowedSource(plan.context, b.file)
+        check(valid() && plan.count > 0 && plan.originals.values.all { valid() && unchanged(it) }) { CHANGED }
+        val buffer = ByteArray(BLOCK)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val actual = ByteArray(32)
         OfflineArchive.writeHeader(output, plan.header)
         for ((hash, book) in plan.originals) {
-            check(active() && plan.sameOwner() && !Files.isSymbolicLink(book.file.toPath()) && book.file.length() == book.size) { CHANGED }
-            book.file.inputStream().use {
-                OfflineArchive.transfer(it, output, book.size, hash, buffer) { active() && plan.sameOwner() }
-                check(it.read() == -1) { CHANGED }
+            check(valid() && unchanged(book)) { CHANGED }
+            var offset = 0
+            var written = 0L
+            // Refuse a replacement before any of its changed bytes reach the user-selected document.
+            val computed = book.file.bookHash(::valid, buffer) { n ->
+                digest.update(buffer, 0, n)
+                digest.digest(actual, 0, 32)
+                check(offset < book.checksums.size && actual.indices.all { actual[it] == book.checksums[offset + it] }) { CHANGED }
+                offset += 32
+                for (i in 0 until n step 65536) {
+                    check(valid()) { CHANGED }
+                    output.write(buffer, i, minOf(n - i, 65536))
+                }
+                written += n
             }
+            check(written == book.size && computed == hash) { CHANGED }
         }
-        check(active() && plan.sameOwner()) { CHANGED }
+        check(valid()) { CHANGED }
         OfflineArchive.finish(output)
     }
 

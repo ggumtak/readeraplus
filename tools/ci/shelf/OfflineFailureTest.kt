@@ -50,6 +50,20 @@ class OfflineFailureTest : OfflineChecks() {
         // No credential store or real account. Switch the synthetic owner in mid-stream.
         val sync = c.getSharedPreferences("reading_sync", 0)
         val outgoing = OfflineTransfer.prepare(c) { true }
+        // A replaced file with the same path, length and timestamp must never leak new bytes
+        // into an incomplete external document, even after the user has seen a valid preview.
+        val stamp = one.lastModified()
+        val original = one.readBytes()
+        val replacement = original.clone()
+        "PRIVATE_REPLACEMENT".toByteArray().copyInto(replacement, 300000)
+        one.writeBytes(replacement)
+        check(one.setLastModified(stamp))
+        val changed = ByteArrayOutputStream()
+        expectRejection { OfflineTransfer.write(outgoing, changed) { true } }
+        check("PRIVATE_REPLACEMENT" !in changed.toString("ISO-8859-1"))
+        check(changed.size().toLong() < outgoing.bytes - 4)
+        one.writeBytes(original)
+        check(one.setLastModified(stamp))
         val partial = ByteArrayOutputStream()
         expectRejection {
             OfflineTransfer.write(outgoing, partial) {
