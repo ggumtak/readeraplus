@@ -104,6 +104,14 @@ class PdfPages private constructor(
         heights[index] = (wh and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
     }
 
+    /** Fit and render on the same open page, including the first visit when dimensions are unknown. */
+    internal fun renderFitted(index: Int, allocate: (Int, Int) -> Bitmap): Bitmap =
+        backend.fitted(index) { w, h ->
+            widths[index] = w.coerceAtLeast(1)
+            heights[index] = h.coerceAtLeast(1)
+            allocate(widths[index], heights[index]).apply { eraseColor(Color.WHITE) }
+        }
+
     /** The whole page [index] scaled into all of [target] (an ARGB_8888 bitmap), on white. */
     fun renderWhole(index: Int, target: Bitmap) {
         target.eraseColor(Color.WHITE)
@@ -214,6 +222,7 @@ class PdfPages private constructor(
         val hasText: Boolean
         /** Width (high 32 bits) and height (low 32 bits) in points. */
         fun size(index: Int): Long
+        fun fitted(index: Int, allocate: (Int, Int) -> Bitmap): Bitmap
         fun render(index: Int, target: Bitmap, clip: Rect?, transform: Matrix)
         fun allText(index: Int): List<PdfText>
         fun select(index: Int, x0: Float, y0: Float, x1: Float, y1: Float): PdfText?
@@ -226,6 +235,12 @@ class PdfPages private constructor(
         override val hasText: Boolean = Build.VERSION.SDK_INT >= 35
 
         override fun size(index: Int): Long = r.openPage(index).use { pack(it.width, it.height) }
+
+        override fun fitted(index: Int, allocate: (Int, Int) -> Bitmap): Bitmap = r.openPage(index).use { p ->
+            val target = allocate(p.width, p.height)
+            p.render(target, null, fit(target, p.width, p.height), PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            target
+        }
 
         override fun render(index: Int, target: Bitmap, clip: Rect?, transform: Matrix) {
             r.openPage(index).use { it.render(target, clip, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
@@ -270,6 +285,12 @@ class PdfPages private constructor(
 
         override fun size(index: Int): Long = r.openPage(index).use { pack(it.width, it.height) }
 
+        override fun fitted(index: Int, allocate: (Int, Int) -> Bitmap): Bitmap = r.openPage(index).use { p ->
+            val target = allocate(p.width, p.height)
+            p.render(target, null, fit(target, p.width, p.height), params)
+            target
+        }
+
         override fun render(index: Int, target: Bitmap, clip: Rect?, transform: Matrix) {
             r.openPage(index).use { it.render(target, clip, transform, params) }
         }
@@ -305,6 +326,10 @@ class PdfPages private constructor(
         private const val OWN_NONE = 0
         private const val OWN_UNOPENED = 1
         private const val OWN_OPEN = 2
+
+        private fun fit(target: Bitmap, width: Int, height: Int) = Matrix().apply {
+            setScale(target.width.toFloat() / width.coerceAtLeast(1), target.height.toFloat() / height.coerceAtLeast(1))
+        }
 
         private fun pack(w: Int, h: Int): Long = (w.toLong() shl 32) or (h.toLong() and 0xFFFFFFFFL)
 

@@ -6,7 +6,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.UUID
 
 /** Drive v2 exposes a file ETag for optimistic position updates. Private properties identify our files across devices. */
@@ -159,23 +158,7 @@ internal class DriveShelf(
         val c = connection("/drive/v2/files/${id(f)}?alt=media", "GET")
         try {
             if (c.responseCode != 200) throw SyncHttpError(c.responseCode)
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            c.inputStream.use { input ->
-                target.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        check(allow())
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        require(total <= book.size)
-                        digest.update(buf, 0, n)
-                        output.write(buf, 0, n)
-                    }
-                }
-            }
-            require(total == book.size && digest.digest().hex() == book.hash)
+            c.inputStream.use { it.receiveVerified(book, target, allow) }
         } finally { c.disconnect() }
     }
 

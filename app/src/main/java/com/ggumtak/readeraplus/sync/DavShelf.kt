@@ -8,7 +8,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import java.util.Base64
 
 internal data class ShelfBook(val hash: String, val name: String, val size: Long) {
@@ -169,23 +168,7 @@ internal class DavShelf(private val account: SyncAccount, private val allowTrans
             if (conn.responseCode != 200) throw SyncHttpError(conn.responseCode)
             val length = conn.contentLengthLong
             require(length < 0 || length == book.size)
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            conn.inputStream.use { input ->
-                target.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        check(allowTransfer())
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        require(total <= book.size)
-                        digest.update(buf, 0, n)
-                        out.write(buf, 0, n)
-                    }
-                }
-            }
-            require(total == book.size && digest.digest().hex() == book.hash)
+            conn.inputStream.use { it.receiveVerified(book, target, allowTransfer) }
         } finally { conn.disconnect() }
     }
 }

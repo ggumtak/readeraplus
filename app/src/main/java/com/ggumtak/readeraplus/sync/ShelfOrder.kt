@@ -111,12 +111,11 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
 }
 
 /** Never trust a filename, row id or an unchanged mtime as proof of identity. */
-internal fun File.bookHash(active: () -> Boolean = { true }): String {
+internal fun File.bookHash(active: () -> Boolean = { true }, buffer: ByteArray = ByteArray(65536)): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val size = length()
     val stamp = lastModified()
-    inputStream().buffered().use { input ->
-        val buffer = ByteArray(65536)
+    inputStream().use { input ->
         while (true) {
             check(active())
             val n = input.read(buffer)

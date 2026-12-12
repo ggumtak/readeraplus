@@ -38,7 +38,7 @@ internal class ShelfSnapshot(private val owner: String?, private val active: () 
         if (!file.isFile || file.length() != item.size) return false
         val before = stamp(file)
         if (before != null && misses[path] == before) return false
-        val actual = try { file.bookHash(active) } catch (_: IOException) { return false }
+        val actual = try { ShelfIO.hash(file, active) } catch (_: IOException) { return false }
         check(active())
         if (before != null) {
             check(before == stamp(file))
@@ -59,7 +59,7 @@ internal class ShelfSnapshot(private val owner: String?, private val active: () 
                 if (hint != null && hint.owner == owner && hint.stamp == before &&
                     System.nanoTime() - hint.at in 0 until ttl) return@synchronized hint.hash
             }
-            val hash = try { file.bookHash(active) } catch (_: IOException) { return@synchronized null }
+            val hash = try { ShelfIO.hash(file, active) } catch (_: IOException) { return@synchronized null }
             check(active())
             if (before != null) {
                 if (before != stamp(file)) return@synchronized null
