@@ -7,6 +7,7 @@ internal interface FileShelf {
     fun list(): List<ShelfBook>
     fun syncOrder(local: ShelfOrder): ShelfOrder
     fun upload(book: ShelfBook, input: File)
+    /** Return only after verifying SHA-256 and exact byte count while streaming to target. */
     fun download(book: ShelfBook, target: File)
     fun readProgress(doc: String): Pair<SyncRecord?, String?>
     fun putProgress(doc: String, record: SyncRecord, expected: String?): Boolean

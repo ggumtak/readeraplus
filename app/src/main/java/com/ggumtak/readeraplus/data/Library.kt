@@ -99,13 +99,22 @@ object Library {
 
     // ---- books ----
 
-    fun books(query: LibraryQuery, sort: LibrarySort): List<Book> {
+    fun books(query: LibraryQuery, sort: LibrarySort): List<Book> = books(query, sort) { true }
+
+    internal fun books(query: LibraryQuery, sort: LibrarySort, active: () -> Boolean): List<Book> {
         val q = LibrarySql.booksQuery(query, sort)
         val list = db().queryList(q.sql, q.args.takeIf { it.isNotEmpty() }, BookRows::book)
         if (sort == LibrarySort.MANUAL && query.shelf != Shelf.READING_NOW) {
-            return com.ggumtak.readeraplus.sync.ReadingSync.sorted(checkNotNull(appContext), list)
+            return com.ggumtak.readeraplus.sync.ReadingSync.sorted(checkNotNull(appContext), list, active)
         }
         return LibrarySql.sortBooks(list, query, sort)
+    }
+
+    // Avoid sorting and materializing every Book just to compare local candidates.
+    internal data class Candidate(val id: Long, val path: String, val size: Long)
+    internal fun candidates(size: Long? = null): List<Candidate> {
+        val sql = "SELECT id, path, size FROM books WHERE trashed = 0" + if (size == null) "" else " AND size = ?"
+        return db().queryList(sql, size?.let { args(it) }) { Candidate(it.getLong(0), it.getString(1), it.getLong(2)) }
     }
 
     fun groups(shelf: Shelf): List<ShelfGroup> {

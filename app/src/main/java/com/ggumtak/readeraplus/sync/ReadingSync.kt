@@ -3,6 +3,9 @@ package com.ggumtak.readeraplus.sync
 import android.content.Context
 import android.content.SharedPreferences
 import com.ggumtak.readeraplus.data.Book
+import com.ggumtak.readeraplus.data.Library
+import com.ggumtak.readeraplus.data.LibraryQuery
+import com.ggumtak.readeraplus.settings.LibrarySort
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -69,6 +72,7 @@ internal object ReadingSync {
     private fun invalidate() {
         delayed.values.forEach { it.cancel(false) }
         delayed.clear()
+        parsed = null
         sessions.clear()
     }
 
@@ -92,7 +96,57 @@ internal object ReadingSync {
 
     private const val ORDER = "order.v1"
     private fun orderKey(c: Context) = if (owner(c) == null) GUEST else ORDER
-    fun order(c: Context): ShelfOrder = prefs(c).getString(orderKey(c), null)?.let(ShelfOrder::decode) ?: ShelfOrder()
+    private data class Parsed(val owner: String?, val raw: String, val order: ShelfOrder)
+    @Volatile private var parsed: Parsed? = null
+
+    fun order(c: Context): ShelfOrder {
+        val account = owner(c)
+        val raw = prefs(c).getString(if (account == null) GUEST else ORDER, null) ?: return ShelfOrder()
+        parsed?.let { if (it.owner == account && it.raw == raw) return it.order }
+        val result = ShelfOrder.decode(raw)
+        if (owner(c) == account) parsed = Parsed(account, raw, result)
+        return result
+    }
+
+    data class Placement(
+        val books: List<Book>, val index: Int, val account: String?, val prior: ShelfOrder, val generation: Long,
+    )
+
+    fun placement(c: Context, id: Long, account: String?, active: () -> Boolean): Placement {
+        val generation = Library.notesGen
+        val prior = order(c)
+        val books = Library.books(LibraryQuery(), LibrarySort.MANUAL, active)
+        val index = books.indexOfFirst { it.id == id }
+        check(index >= 0 && active() && generation == Library.notesGen && account == owner(c) && prior == order(c))
+        return Placement(books, index, account, prior, generation)
+    }
+
+    fun moveTo(c: Context, placement: Placement, target: Int, active: () -> Boolean) {
+        val books = placement.books
+        require(target in books.indices)
+        fun valid() = active() && placement.account == owner(c) && placement.generation == Library.notesGen
+        fun identity(b: Book): Pair<String, Long> {
+            check(valid())
+            val file = File(b.path)
+            check(file.length() == b.sizeBytes && file.lastModified() == b.modifiedAt)
+            return file.bookHash(::valid) to b.sizeBytes
+        }
+        val (hash, size) = identity(books[placement.index])
+        // Walk backwards only as far as the first known neighbour. New prefix records
+        // are committed together with the explicit move, never one at a time.
+        val prefix = ArrayList<Pair<String, Long>>()
+        for (i in target - 1 downTo 0) {
+            val pair = identity(books[if (i >= placement.index) i + 1 else i])
+            prefix.add(pair)
+            if (pair.first in placement.prior.moves) break
+        }
+        val next = placement.prior.insert(hash, size, prefix.asReversed()).encode()
+        serial {
+            check(valid() && order(c) == placement.prior) { "서재가 변경됐습니다. 순서를 다시 확인하세요." }
+            check(prefs(c).edit().putString(orderKey(c), next)
+                .putBoolean("orderPending", CloudBooks.supportsFiles(c)).commit())
+        }
+    }
 
     fun moveFirst(c: Context, book: Book, owner: String?) {
         val file = File(book.path)
@@ -124,14 +178,25 @@ internal object ReadingSync {
 
     fun orderPending(c: Context) = prefs(c).getBoolean("orderPending", false)
 
-    fun sorted(c: Context, books: List<Book>): List<Book> {
-        val snapshot = order(c)
-        val sizes = snapshot.moves.values.mapTo(hashSetOf()) { it.size }
-        val ranks = snapshot.keys().withIndex().associate { it.value to it.index }
-        return books.map { book ->
-            val hash = if (book.sizeBytes in sizes) runCatching { File(book.path).bookHash() }.getOrNull() else null
-            book to (ranks[hash] ?: Int.MAX_VALUE)
-        }.sortedBy { it.second }.map { it.first }
+    fun sorted(c: Context, books: List<Book>, active: () -> Boolean = { true }): List<Book> {
+        val owner = owner(c)
+        val order = order(c)
+        if (order.moves.isEmpty() || books.size < 2) return books
+        val sizes = order.moves.values.mapTo(hashSetOf()) { it.size }
+        val snapshot = ShelfSnapshot(owner) { active() && owner(c) == owner }
+        // SQL already supplies title order. Bucket only the manually positioned subset.
+        val placed = HashMap<String, MutableList<Book>>()
+        val tail = ArrayList<Book>()
+        for (book in books) {
+            val hash = if (book.sizeBytes in sizes) snapshot.hash(book.path, book.sizeBytes) else null
+            if (hash != null && hash in order.moves) placed.getOrPut(hash) { ArrayList() }.add(book)
+            else tail.add(book)
+        }
+        check(active() && owner(c) == owner)
+        return buildList(books.size) {
+            for (key in order.keys()) placed[key]?.let { addAll(it) }
+            addAll(tail)
+        }
     }
 
     /** On the book-opening IO thread. Offline books still open at the local position. */

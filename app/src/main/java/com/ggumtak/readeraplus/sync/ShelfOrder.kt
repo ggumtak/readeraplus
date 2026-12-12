@@ -3,26 +3,69 @@ package com.ggumtak.readeraplus.sync
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.math.BigDecimal
+import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.UUID
 
 /** A move to the front supersedes only this book's earlier moves. Logical time avoids clock skew.
  * Two offline moves at the same counter are ordered by immutable event id, never by arrival order. */
-internal data class Move(val hash: String, val size: Long, val clock: Long, val event: String) {
+internal data class Move(
+    val hash: String, val size: Long, val clock: Long, val event: String,
+    val rank: String? = null, val seed: Boolean = false,
+) {
     init {
         require(hash.matches(Regex("[0-9a-f]{64}")) && size > 0 && clock in 1 until Long.MAX_VALUE)
         require(UUID.fromString(event).toString() == event)
+        require(rank == null || (rank.length <= 4096 && rank.matches(Regex("-?[0-9]+(\\.[0-9]+)?"))))
+        require(!seed || rank != null)
+    }
+
+    // Old front-only records already sort by (clock, event). Map them injectively
+    // into the same numeric space without rewriting any remote record.
+    val position: BigDecimal by lazy {
+        rank?.toBigDecimal() ?: clock.toBigDecimal() + fraction(event)
     }
 }
 
-internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
-    private val byTime = compareBy<Move>({ it.clock }, { it.event }, { it.hash })
+private fun fraction(id: String) = BigDecimal(BigInteger(id.replace("-", ""), 16), 39)
 
-    fun keys() = moves.values.sortedWith(byTime.reversed()).map { it.hash }
+internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
+    // A placeholder for an untouched book can never beat an explicit offline move.
+    private val byTime = compareBy<Move>({ !it.seed }, { it.clock }, { it.event }, { it.hash })
+
+    private val ordered by lazy {
+        moves.values.sortedWith(compareByDescending<Move> { it.position }.then(byTime.reversed())).map { it.hash }
+    }
+    fun keys() = ordered
 
     fun front(hash: String, size: Long): ShelfOrder {
         val next = (moves.values.maxOfOrNull { it.clock } ?: 0L) + 1
         return ShelfOrder(moves + (hash to Move(hash, size, next, UUID.randomUUID().toString())))
+    }
+
+    /** Prefix is the visible order before the insertion point, excluding the moving book.
+     * Only previously unranked prefix books need initial positions. Absent records survive.
+     * A new fractional position between neighbours avoids rewriting the rest of the shelf. */
+    fun insert(hash: String, size: Long, prefix: List<Pair<String, Long>>): ShelfOrder {
+        if (prefix.isEmpty()) return front(hash, size)
+        val records = moves.toMutableMap()
+        records.remove(hash)
+        val clock = (moves.values.maxOfOrNull { it.clock } ?: 0L) + 1
+        var tail = records.values.minOfOrNull { it.position } ?: BigDecimal.ZERO
+        for ((key, bytes) in prefix) {
+            require(key != hash)
+            if (key in records) continue
+            val event = UUID.randomUUID().toString()
+            tail = tail - BigDecimal.ONE + fraction(event)
+            records[key] = Move(key, bytes, clock, event, tail.toPlainString(), seed = true)
+        }
+        val above = records.getValue(prefix.last().first).position
+        val below = records.values.map { it.position }.filter { it < above }.maxOrNull() ?: above - BigDecimal.ONE
+        val event = UUID.randomUUID().toString()
+        val rank = below + (above - below) * (BigDecimal("0.4") + fraction(event))
+        records[hash] = Move(hash, size, clock, event, rank.stripTrailingZeros().toPlainString())
+        return ShelfOrder(records)
     }
 
     fun merge(other: ShelfOrder): ShelfOrder {
@@ -36,7 +79,10 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
     fun encode(): String {
         val array = JSONArray()
         for (m in moves.values) array.put(JSONObject().put("hash", m.hash).put("size", m.size)
-            .put("clock", m.clock).put("event", m.event))
+            .put("clock", m.clock).put("event", m.event).apply {
+                m.rank?.let { put("rank", it) }
+                if (m.seed) put("seed", true)
+            })
         return JSONObject().put("v", 1).put("moves", array).toString()
     }
 
@@ -48,7 +94,8 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
             val moves = mutableMapOf<String, Move>()
             for (i in 0 until array.length()) {
                 val m = array.getJSONObject(i)
-                val move = Move(m.getString("hash"), m.getLong("size"), m.getLong("clock"), m.getString("event"))
+                val move = Move(m.getString("hash"), m.getLong("size"), m.getLong("clock"), m.getString("event"),
+                    if (m.has("rank")) m.getString("rank") else null, m.optBoolean("seed"))
                 require(moves.put(move.hash, move) == null)
             }
             return ShelfOrder(moves)

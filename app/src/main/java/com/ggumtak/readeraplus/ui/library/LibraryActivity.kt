@@ -94,6 +94,7 @@ import com.ggumtak.readeraplus.update.AppUpdater
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1165,7 +1166,7 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
                 val known = collectionMembers
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val books = Library.books(LibraryQuery(s, g, q), so)
+                        val books = Library.books(LibraryQuery(s, g, q), so) { isActive }
                         val members = known ?: collectionMemberIds()
                         val now = System.currentTimeMillis()
                         members to books.map { BookRow.of(it, it.id in members, now) }
@@ -1802,6 +1803,16 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
             if (result.getOrNull() == true && sort == LibrarySort.MANUAL && resumed) reload()
             if (result.isFailure && resumed) toast("기기에 저장된 순서입니다. 동기화 서재에서 다시 시도하세요.")
         }
+    }
+
+    internal fun placed(position: Int) {
+        sort = LibrarySort.MANUAL
+        Settings.saveApp(Settings.app.copy(librarySort = sort))
+        if (shelf != Shelf.ALL || group != null) selectShelf(Shelf.ALL)
+        if (searchOpen) closeSearch(reloadAfter = false)
+        reload(scrollTop = true)
+        toast("내 순서 · ${position}번째로 옮겼습니다")
+        refreshOrder()
     }
 
     internal fun moveFirst(book: Book) {

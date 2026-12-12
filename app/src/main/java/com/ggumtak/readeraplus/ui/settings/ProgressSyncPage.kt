@@ -58,7 +58,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
                 body.section("동기화 설정")
                 fileControls()
                 body.addView(ctx.note(if (ReadingSync.orderPending(ctx)) "내 순서 전송 대기 중 · 아래에서 다시 시도하세요."
-                    else "책 메뉴에서 맨 앞으로 옮긴 순서가 공유됩니다. 서재 정렬에서 ‘내 순서’를 선택하세요."))
+                    else "책 메뉴에서 ‘내 순서 위치 지정’을 누르세요. 다른 기기에서 정렬을 ‘내 순서’로 바꾸면 같은 순서로 보입니다."))
             } else body.addView(ctx.note("KOReader는 위치만 동기화합니다. 같은 책 파일을 이 기기에서 여세요."))
             for ((doc, record) in ReadingSync.conflicts(ctx)) {
                 val hash = doc.removePrefix("pr1_")

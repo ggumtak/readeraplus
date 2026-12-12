@@ -5,8 +5,6 @@ import com.ggumtak.readeraplus.data.Book
 import com.ggumtak.readeraplus.data.BookCopies
 import com.ggumtak.readeraplus.data.LanNames
 import com.ggumtak.readeraplus.data.Library
-import com.ggumtak.readeraplus.data.LibraryQuery
-import com.ggumtak.readeraplus.settings.LibrarySort
 import com.ggumtak.readeraplus.ui.library.LibraryImport
 import java.io.File
 import java.security.DigestInputStream
@@ -71,26 +69,29 @@ internal object CloudBooks {
         }
     }
 
-    data class Entry(val item: ShelfBook, val local: Book?, val owner: String)
-
-    private fun library() = Library.books(LibraryQuery(), LibrarySort.RECENT)
+    data class Entry(val item: ShelfBook, val local: Library.Candidate?, val owner: String)
 
     fun list(c: Context, active: () -> Boolean = { true }): List<Entry> {
         val a = account(c)
-        val items = FileShelf.open(c, a, active).list().distinctBy { it.hash }
-        val local = library().groupBy { it.sizeBytes }
-        val ranks = ReadingSync.order(c).keys().withIndex().associate { it.value to it.index }
-        val result = items.sortedWith(compareBy({ ranks[it.hash] ?: Int.MAX_VALUE }, { it.name })).map { item ->
-            val found = local[item.size]?.firstOrNull { matches(File(it.path), item, active) }
-            Entry(item, found, a.device)
+        fun allowed() = active() && enabled(c) && ReadingSync.owner(c) == a.device
+        check(allowed())
+        val items = FileShelf.open(c, a, ::allowed).list().distinctBy { it.hash }
+        val wanted = items.associateBy { it.hash }
+        val sizes = items.mapTo(hashSetOf()) { it.size }
+        val snapshot = ShelfSnapshot(a.device, ::allowed)
+        val found = HashMap<String, Library.Candidate>()
+        if (items.isNotEmpty()) for (row in Library.candidates()) {
+            check(allowed())
+            if (row.size !in sizes) continue
+            val hash = snapshot.hash(row.path, row.size) ?: continue
+            if (wanted[hash]?.size == row.size) found.putIfAbsent(hash, row)
+            if (found.size == items.size) break
         }
-        check(active() && account(c).device == a.device)
+        val ranks = ReadingSync.order(c).keys().withIndex().associate { it.value to it.index }
+        val result = items.sortedWith(compareBy({ ranks[it.hash] ?: Int.MAX_VALUE }, { it.name }))
+            .map { Entry(it, found[it.hash], a.device) }
+        check(allowed() && account(c).device == a.device)
         return result
-    }
-
-    private fun matches(file: File, item: ShelfBook, active: () -> Boolean): Boolean {
-        if (!file.isFile || file.length() != item.size) return false
-        return try { file.bookHash(active) == item.hash } catch (_: java.io.IOException) { false }
     }
 
     @Synchronized
@@ -101,16 +102,38 @@ internal object CloudBooks {
         val p = prefs(c)
         fun allowed() = active() && enabled(c) && ReadingSync.owner(c) == a.device
         val dir = LibraryImport.booksDir(c)
-        fun existing() = library().firstOrNull { matches(File(it.path), item, ::allowed) }
+        val transfer = ShelfSnapshot(a.device, ::allowed)
+        // Display hints only select the first candidate. Always re-hash before reuse.
+        fun existing(rows: List<Library.Candidate>): Book? {
+            val hint = entry.local?.let { rows.firstOrNull { row -> row.id == it.id } }
+            fun verified(row: Library.Candidate): Book? {
+                check(allowed())
+                if (!transfer.matches(row.path, item)) return null
+                val book = Library.book(row.id) ?: return null
+                check(allowed())
+                return book.takeIf { !it.trashed && it.path == row.path }
+            }
+            if (hint != null) verified(hint)?.let { return it }
+            for (row in rows) if (row !== hint) verified(row)?.let { return it }
+            return null
+        }
         check(allowed())
-        existing()?.let { check(allowed()); return it }
+        val generation = Library.notesGen
+        val candidates = Library.candidates(item.size)
+        existing(candidates)?.let { return it }
         val part = File.createTempFile(BookCopies.IMPORT_PREFIX, BookCopies.PART_SUFFIX, dir)
         try {
             val free = dir.usableSpace
             check(free == 0L || item.size <= free - 8L * 1024 * 1024) { "저장 공간이 부족합니다." }
             FileShelf.open(c, a, ::allowed).download(item, part)
-            check(matches(part, item, ::allowed))
-            existing()?.let { check(allowed()); return it }
+            // Both providers verify the streamed byte count and SHA-256 before returning.
+            check(allowed() && part.length() == item.size)
+            // A scan/import can finish during the transfer. No second library scan on
+            // the common empty, unchanged candidate set.
+            if (generation != Library.notesGen || candidates.isNotEmpty()) {
+                existing(if (generation != Library.notesGen) Library.candidates(item.size) else candidates)
+                    ?.let { return it }
+            }
             return ReadingSync.owned(c, a.device) {
                 check(allowed())
                 // A missing library path may belong to another edition. Reserve it even when
