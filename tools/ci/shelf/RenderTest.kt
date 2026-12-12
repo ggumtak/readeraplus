@@ -96,6 +96,26 @@ class RenderTest {
         check(runCatching { CloudBooks.fetch(c, d) }.isFailure)
         CloudBooks.setEnabled(c, true)
         val other = File(dir, d.item.name).apply { writeBytes(ByteArray(d.item.size.toInt())) }
+        // Simulate a truncated object, cancellation after writes, then an account switch.
+        fun parts() = dir.listFiles()!!.filter { it.name.endsWith(".part") }
+        File(root, "partial").createNewFile()
+        check(runCatching { CloudBooks.fetch(c, d) }.isFailure)
+        for (switch in listOf(false, true)) {
+            var triggered = false
+            val attempt = runCatching {
+                CloudBooks.fetch(c, d) {
+                    if (parts().any { it.length() > 0 }) {
+                        triggered = true
+                        if (switch) prefs.edit().putString("account", "B").commit()
+                    }
+                    switch || !triggered
+                }
+            }
+            prefs.edit().putString("account", "A").commit()
+            check(triggered && attempt.isFailure && parts().isEmpty())
+            assertEquals(listOf(local.id), Library.books(LibraryQuery(), LibrarySort.RECENT).map { it.id })
+            assertEquals(25, Library.book(local.id)!!.posOffset)
+        }
         val pdfRow = label(s, "달 관찰 일지")
         (pdfRow.parent.parent as View).performClick()
         var pdfLaunch: android.content.Intent? = null

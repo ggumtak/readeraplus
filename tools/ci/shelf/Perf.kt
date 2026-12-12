@@ -1,0 +1,146 @@
+package com.ggumtak.readeraplus
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import com.ggumtak.readeraplus.data.*
+import com.ggumtak.readeraplus.reader.ReaderActivity
+import com.ggumtak.readeraplus.reader.pdf.*
+import com.ggumtak.readeraplus.settings.*
+import com.ggumtak.readeraplus.sync.*
+import com.ggumtak.readeraplus.ui.library.LibraryActivity
+import java.io.File
+import java.util.concurrent.FutureTask
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.*
+import org.robolectric.annotation.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], shadows = [PdfDocumentBridge::class, PdfPageBridge::class], qualifiers = "ko-w320dp-h600dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+abstract class PerfBase {
+    private val root = File(checkNotNull(System.getProperty("shots")))
+    private val out = File(root, "results.tsv")
+    private val loop by lazy { Shadows.shadowOf(Looper.getMainLooper()) }
+    private fun report(name: String, value: Number) {
+        out.appendText(listOf(javaClass.simpleName, name, value).joinToString("\t") + "\n")
+    }
+    private fun waitUntil(test: () -> Boolean) {
+        val deadline = System.nanoTime() + 30_000_000_000L
+        while (!test()) {
+            check(System.nanoTime() < deadline) { "Timed out at ${out.readLines().lastOrNull()}" }
+            Thread.sleep(1)
+            loop.idle()
+        }
+    }
+    private fun Any.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
+    private fun stat(file: String, key: String) = File("/proc/self/$file").readLines()
+        .first { it.startsWith("$key:") }.substringAfter(':').trim().substringBefore(' ').toLong()
+    private fun draw(a: Activity, canvas: Canvas) = a.findViewById<View>(android.R.id.content)!!.draw(canvas)
+    private fun timed(label: String, block: () -> Unit) {
+        val bytes = stat("io", "rchar")
+        val start = System.nanoTime()
+        block()
+        report(label, (System.nanoTime() - start) / 1e6)
+        report("$label.readMiB", (stat("io", "rchar") - bytes) / 1048576.0)
+    }
+
+    @Test fun measure() {
+        val c = RuntimeEnvironment.getApplication()
+        val prefs = c.getSharedPreferences("reading_sync", 0)
+        prefs.edit().putString("user", "test").putString("account", "A")
+            .putBoolean("dav", true).putBoolean("files", true).commit()
+        val db = Library.db()
+        val files = File(root, "library").listFiles()!!.sorted()
+        db.beginTransaction()
+        try {
+            for (f in files) db.execSQL("INSERT INTO books(path,file_name,title,size,mtime,format) VALUES(?,?,?,?,?,?)",
+                arrayOf(f.path, f.name, f.name, f.length(), f.lastModified(), f.extension.uppercase()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        val canvas = Canvas(Bitmap.createBitmap(320, 560, Bitmap.Config.ARGB_8888))
+        report("appCreate", System.getProperty("appNanos").toLong() / 1e6)
+        timed("launcher") {
+            val a = Robolectric.buildActivity(LibraryActivity::class.java).setup().get()
+            waitUntil { (a.field("shownRows") as List<*>).size == files.size }
+            loop.idle()
+            draw(a, canvas)
+        }
+        val order = files.take(32).fold(ShelfOrder()) { o, f -> o.front(f.bookHash(), f.length()) }
+        prefs.edit().putString("order.v1", order.encode()).commit()
+        repeat(3) {
+            timed("recent") { check(Library.books(LibraryQuery(), LibrarySort.RECENT).size == 1024) }
+            timed("manual") { check(Library.books(LibraryQuery(), LibrarySort.MANUAL).first().fileName == files[31].name) }
+            timed("cloud") { check(CloudBooks.list(c).count { it.local != null } == 32) }
+        }
+        val entry = CloudBooks.list(c).single { it.item.name == "receive.epub" }
+        for (ext in listOf("epub", "pdf")) {
+            val book = Library.addOrUpdateFile(File(root, "sample.$ext"))!!
+            val pdf = ext == "pdf"
+            val type = if (pdf) PdfActivity::class.java else ReaderActivity::class.java
+            val intent = Intent(c, type).putExtra(ReaderActivity.EXTRA_BOOK_ID, book.id)
+            lateinit var activity: Activity
+            lateinit var view: PdfPageView
+            timed("$ext.open") {
+                activity = Robolectric.buildActivity(type, intent).setup().get()
+                if (pdf) view = activity.field("pageView") as PdfPageView
+                waitUntil { if (pdf) view.page >= 0 else activity.field("curLayout") != null }
+                draw(activity, canvas)
+            }
+            fun turn() {
+                if (pdf) {
+                    val before = view.page
+                    type.getDeclaredMethod("turn", Int::class.javaPrimitiveType).apply { isAccessible = true }.invoke(activity, 1)
+                    view.finishMotion()
+                    waitUntil { view.page > before }
+                } else {
+                    val r = activity as ReaderActivity
+                    val pos = r.currentPosition()
+                    check(r.nextPage())
+                    waitUntil { r.currentPosition() != pos }
+                }
+                draw(activity, canvas)
+            }
+            repeat(3) { turn() }
+            for (load in listOf(false, true)) {
+                val name = "$ext." + if (load) "busy" else "idle"
+                val dir = com.ggumtak.readeraplus.ui.library.LibraryImport.booksDir(c)
+                val task = FutureTask { CloudBooks.fetch(c, entry) }
+                val begin = System.nanoTime()
+                if (load) {
+                    Thread(task).start()
+                    waitUntil { task.isDone || dir.listFiles()!!.any { it.name.endsWith(".part") && it.length() > 0 } }
+                }
+                var peak = 0L
+                var heap = 0L
+                val runtime = Runtime.getRuntime()
+                repeat(24) {
+                    loop.idle()
+                    if (load) check(!task.isDone)
+                    val start = System.nanoTime()
+                    turn()
+                    report("$name.turn", (System.nanoTime() - start) / 1e6)
+                    peak = maxOf(peak, stat("status", "VmRSS"))
+                    heap = maxOf(heap, runtime.totalMemory() - runtime.freeMemory())
+                    Thread.sleep(6)
+                }
+                report("$name.rssMiB", peak / 1024.0)
+                report("$name.heapMiB", heap / 1048576.0)
+                if (load) {
+                    val received = task.get()
+                    report("$ext.fetch", (System.nanoTime() - begin) / 1e6)
+                    check(File(received.path).bookHash() == entry.item.hash)
+                    Library.remove(received.id, true)
+                }
+            }
+        }
+    }
+}
+
+class ShelfPerfA : PerfBase()
+class ShelfPerfB : PerfBase()
+class ShelfPerfC : PerfBase()
