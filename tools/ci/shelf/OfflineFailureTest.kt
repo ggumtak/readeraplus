@@ -47,6 +47,18 @@ class OfflineFailureTest : OfflineChecks() {
         val two = File(root, "two.txt").apply { writeText("second\n".repeat(60000)) }
         val source = listOf(one, two).map { checkNotNull(Library.addOrUpdateFile(it)) }
         val bytes = archive()
+        // No credential store or real account. Switch the synthetic owner in mid-stream.
+        val sync = c.getSharedPreferences("reading_sync", 0)
+        val outgoing = OfflineTransfer.prepare(c) { true }
+        val partial = ByteArrayOutputStream()
+        expectRejection {
+            OfflineTransfer.write(outgoing, partial) {
+                if (partial.size() >= 65536) sync.edit().putString("account", "synthetic").commit()
+                true
+            }
+        }
+        check(partial.size() in 65536..131071)
+        check(sync.edit().remove("account").commit())
         Library.savePosition(source.first().id, 0, 500, 0.4f, 1000)
         val newer = archive()
         source.forEach { Library.remove(it.id, false) }
@@ -72,6 +84,16 @@ class OfflineFailureTest : OfflineChecks() {
             }
         }
         check(cancelled && books().isEmpty() && staging.listFiles()!!.isEmpty())
+        val incoming = bytes.inputStream()
+        expectRejection {
+            OfflineTransfer.restore(c, plan, incoming, true) {
+                if (bytes.size - incoming.available() >= 65536) sync.edit().putString("account", "synthetic").commit()
+                true
+            }
+        }
+        check(bytes.size - incoming.available() in 65536..131071)
+        check(books().isEmpty() && staging.listFiles()!!.isEmpty())
+        check(sync.edit().remove("account").commit())
         // Simulate power loss after rename but before SQLite committed the first row.
         val orphan = File(c.filesDir, "offline-books/damage/one.txt")
         one.copyTo(orphan)

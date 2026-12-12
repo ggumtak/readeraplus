@@ -23,7 +23,8 @@ class OfflineArchiveTest {
         OfflineArchive.writeHeader(out, bytes)
         out.write(payload)
         OfflineArchive.finish(out)
-        assertEquals(OfflineArchive.length(bytes, listOf(book.size)), out.size().toLong())
+        // The declared size can be deliberately wrong in malformed fixtures.
+        assertEquals(OfflineArchive.length(bytes, listOf(payload.size.toLong())), out.size().toLong())
         return out.toByteArray()
     }
 

@@ -145,7 +145,7 @@ internal object OfflineTransfer {
         for ((hash, book) in plan.originals) {
             check(active() && plan.sameOwner() && !Files.isSymbolicLink(book.file.toPath()) && book.file.length() == book.size) { CHANGED }
             book.file.inputStream().use {
-                OfflineArchive.transfer(it, output, book.size, hash, buffer, active)
+                OfflineArchive.transfer(it, output, book.size, hash, buffer) { active() && plan.sameOwner() }
                 check(it.read() == -1) { CHANGED }
             }
         }
@@ -217,7 +217,7 @@ internal object OfflineTransfer {
     fun restore(context: Context, plan: Preview, input: InputStream, applySettings: Boolean, active: () -> Boolean) {
         fun valid() = active() && plan.owner == ReadingSync.owner(context)
         check(valid() && plan.conflicts == 0) { CHANGED }
-        val header = OfflineArchive.readHeader(input, active)
+        val header = OfflineArchive.readHeader(input, ::valid)
         require(plan.digest == header.digest) { "미리보기와 다른 파일입니다. 다시 선택하세요." }
         val dir = File(context.filesDir, PARTS)
         check(dir.isDirectory || dir.mkdirs()) { NO_SPACE }
@@ -228,13 +228,13 @@ internal object OfflineTransfer {
             for (book in header.unique) {
                 check(valid()) { CHANGED }
                 if (book.path in plan.matches) {
-                    OfflineArchive.transfer(input, null, book.size, book.path, buffer, active)
+                    OfflineArchive.transfer(input, null, book.size, book.path, buffer, ::valid)
                 } else {
                     requireSpace(dir.usableSpace, requiredSpace(listOf(book.size), header.length))
                     val part = File.createTempFile("pr-", ".part", dir)
                     staged[book.path] = part
                     part.outputStream().use {
-                        OfflineArchive.transfer(input, it, book.size, book.path, buffer, active)
+                        OfflineArchive.transfer(input, it, book.size, book.path, buffer, ::valid)
                         it.fd.sync()
                     }
                     require(OfflineSource.eligible(part, book.format)) { "지원하지 않거나 보호된 원본입니다." }
@@ -242,7 +242,7 @@ internal object OfflineTransfer {
             }
             OfflineArchive.verifyEnd(input)
             // The picker, local books and user edits may have changed while the preview was visible.
-            val current = inventory(context, header, active)
+            val current = inventory(context, header, ::valid)
             check(valid() && current.conflicts.isEmpty() && current.matches == plan.matches) { CHANGED }
             val ids = HashMap<String, Long>()
             val finish = Library.db().inTransaction {
@@ -276,7 +276,7 @@ internal object OfflineTransfer {
             finish()
             check(plan.owner == ReadingSync.owner(context)) { CHANGED }
             OfflinePreferences.restore(context, checkNotNull(header.data.settings), header.sizes,
-                applySettings, current.rows.isEmpty(), ids)
+                applySettings, current.rows.isEmpty(), ids, plan.owner)
             InstallState.settleOffer(context)
         } finally {
             staged.values.forEach { it.delete() }

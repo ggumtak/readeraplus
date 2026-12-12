@@ -79,10 +79,10 @@ internal object OfflinePreferences {
     @Synchronized
     fun restore(
         c: Context, settings: JSONObject, sizes: Map<String, Long>, applySettings: Boolean,
-        emptyLibrary: Boolean = false, rowIds: Map<String, Long>,
+        emptyLibrary: Boolean, rowIds: Map<String, Long>, owner: String?,
     ) {
         validate(settings, sizes)
-        val owner = ReadingSync.owner(c)
+        check(ReadingSync.owner(c) == owner)
         val order = settings.getJSONArray(ORDER)
         if (order.length() > 0) {
             val stamps = Library.db().queryList("SELECT id, size, mtime FROM books", null) {
@@ -107,6 +107,7 @@ internal object OfflinePreferences {
             check(ReadingSync.owner(c) == owner)
             check(store(c).edit().putString(key(owner), json.toString()).commit())
         }
+        check(ReadingSync.owner(c) == owner)
         val current = Settings.app
         val app = SettingsJson.appFromJson(settings.getJSONObject("app"), current)
         if (applySettings) {
