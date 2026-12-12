@@ -628,11 +628,12 @@ class PdfActivity : Activity() {
             // A queued prefetch the reader has already moved past (fast turns, a slider jump): not rendered.
             val stale = abs(index - wantedPage) > 1
             val result = if (p == null || stale) null else try {
-                val bmp = p.renderFitted(index) { w, h ->
-                    val size = PdfMath.renderSize(w, h, PdfMath.fitScale(w, h, aw, ah), MAX_BASE_PIXELS)
-                    Bitmap.createBitmap(PdfMath.packedW(size), PdfMath.packedH(size), Bitmap.Config.ARGB_8888)
-                }
-                PageBitmap(index, p.pageWidth(index), p.pageHeight(index), aw, ah, bmp)
+                val w = p.pageWidth(index)
+                val h = p.pageHeight(index)
+                val size = PdfMath.renderSize(w, h, PdfMath.fitScale(w, h, aw, ah), MAX_BASE_PIXELS)
+                val bmp = Bitmap.createBitmap(PdfMath.packedW(size), PdfMath.packedH(size), Bitmap.Config.ARGB_8888)
+                p.renderWhole(index, bmp)
+                PageBitmap(index, w, h, aw, ah, bmp)
             } catch (oom: OutOfMemoryError) {
                 Log.w(TAG, "page $index: out of memory")
                 null

@@ -125,7 +125,7 @@ internal object CloudBooks {
         try {
             val free = dir.usableSpace
             check(free == 0L || item.size <= free - 8L * 1024 * 1024) { "저장 공간이 부족합니다." }
-            ShelfIO.run(::allowed) { FileShelf.open(c, a, ::allowed).download(item, part) }
+            FileShelf.open(c, a, ::allowed).download(item, part)
             // Both providers verify the streamed byte count and SHA-256 before returning.
             check(allowed() && part.length() == item.size)
             // A scan/import can finish during the transfer. No second library scan on

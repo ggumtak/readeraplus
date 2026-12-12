@@ -3,7 +3,7 @@ package com.ggumtak.readeraplus.sync
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import kotlinx.coroutines.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
@@ -26,41 +26,58 @@ class ShelfIOTest {
             assertEquals(65536L, part.length())
             bytes.inputStream().receiveVerified(item, part) { true }
             assertArrayEquals(bytes, part.readBytes())
-            assertEquals(item.hash, ShelfIO.hash(part) { true })
+            assertEquals(item.hash, part.bookHash())
             assertEquals("00017f80ff", byteArrayOf(0, 1, 127, -128, -1).hex())
         } finally { part.delete() }
     }
 
-    @Test fun queuedWorkRechecksConsentBeforeReading() {
-        val clients = Executors.newFixedThreadPool(2)
-        val started = CountDownLatch(1)
+    @Test fun waitingReleasesCallerAndCancelledOrRevokedWorkDoesNotRead() = runBlocking {
+        val started = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
-        val requested = CountDownLatch(1)
         val consent = AtomicBoolean(true)
         val read = AtomicBoolean(false)
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            ShelfIO.read {
+                started.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+                Thread.currentThread().name to Thread.currentThread().priority
+            }.getOrThrow()
+        }
         try {
-            val first = clients.submit<Int> {
-                ShelfIO.run({ true }) {
-                    started.countDown()
-                    check(release.await(10, TimeUnit.SECONDS))
-                    Thread.currentThread().priority
-                }
+            withTimeout(5000) { started.await() }
+            val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+                ShelfIO.read { read.set(true) }
             }
-            assertTrue(started.await(10, TimeUnit.SECONDS))
-            val second = clients.submit<Throwable?> {
-                runCatching {
-                    ShelfIO.run({ consent.get().also { requested.countDown() } }) { read.set(true) }
-                }.exceptionOrNull()
+            val revoked = async(start = CoroutineStart.UNDISPATCHED) {
+                ShelfIO.read { check(consent.get()); read.set(true) }
             }
-            assertTrue(requested.await(10, TimeUnit.SECONDS))
+            // Only one caller thread. It must still be able to process a UI event
+            // while the dedicated worker is blocked and other requests are queued.
+            withTimeout(5000) { yield(); cancelled.cancelAndJoin() }
             consent.set(false)
             release.countDown()
-            assertTrue(first.get(10, TimeUnit.SECONDS) < Thread.NORM_PRIORITY)
-            assertTrue(second.get(10, TimeUnit.SECONDS) is IllegalStateException)
+            val (name, priority) = first.await()
+            assertEquals("shelf-io", name)
+            assertTrue(priority < Thread.NORM_PRIORITY)
+            assertTrue(revoked.await().exceptionOrNull() is IllegalStateException)
             assertFalse(read.get())
-        } finally {
+        } finally { release.countDown() }
+    }
+
+    @Test fun boundedQueueDoesNotFallBackToCaller() = runBlocking {
+        val release = CountDownLatch(1)
+        val started = CompletableDeferred<Unit>()
+        try {
+            val first = launch(start = CoroutineStart.UNDISPATCHED) {
+                ShelfIO.read { started.complete(Unit); check(release.await(10, TimeUnit.SECONDS)) }.getOrThrow()
+            }
+            withTimeout(5000) { started.await() }
+            val waiting = List(8) { launch(start = CoroutineStart.UNDISPATCHED) { ShelfIO.read { error("cancelled") } } }
+            assertTrue(ShelfIO.read { error("caller") }.exceptionOrNull() is java.util.concurrent.RejectedExecutionException)
+            waiting.forEach { it.cancelAndJoin() }
             release.countDown()
-            clients.shutdownNow()
-        }
+            first.join()
+            assertEquals("retry", ShelfIO.read { "retry" }.getOrThrow())
+        } finally { release.countDown() }
     }
 }

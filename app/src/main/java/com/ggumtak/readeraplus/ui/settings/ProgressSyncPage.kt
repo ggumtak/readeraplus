@@ -10,7 +10,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ggumtak.readeraplus.sync.CloudBooks
-import java.util.concurrent.atomic.AtomicBoolean
+import com.ggumtak.readeraplus.sync.ShelfIO
+import kotlinx.coroutines.Job
 import com.ggumtak.readeraplus.reader.ReaderActivity
 import com.ggumtak.readeraplus.ui.kit.row
 import com.ggumtak.readeraplus.sync.DEFAULT_SERVER
@@ -31,7 +32,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private var showOther = false
     private var dav = true
     private var shelf: List<CloudBooks.Entry>? = null
-    private var transfer: AtomicBoolean? = null
+    private var transferJob: Job? = null
     private lateinit var cancel: TextView
 
     override fun build(): View {
@@ -47,8 +48,11 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         else body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))
         status = ctx.note(ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }).also(body::addView)
         cancel = ctx.textButton("취소") {
-            transfer?.set(false)
-            status.text = "취소하는 중…"
+            transferJob?.cancel()
+            transferJob = null
+            busy = false
+            cancel.visibility = View.GONE
+            status.text = "취소했습니다. 책을 다시 선택할 수 있습니다."
         }.apply { visibility = View.GONE }.also(body::addView)
         val user = ReadingSync.user(ctx)
         if (user != null) {
@@ -172,18 +176,21 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private fun <T> transfer(message: String, work: (() -> Boolean) -> T, done: (T) -> Unit) {
         if (busy) return
         busy = true
-        val token = AtomicBoolean(true)
-        transfer = token
         status.text = message
         cancel.visibility = View.VISIBLE
         status.post { status.requestRectangleOnScreen(android.graphics.Rect(0, 0, status.width, status.height + cancel.height), true) }
-        activity.scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { work(token::get) } }
+        val owner = ReadingSync.owner(ctx)
+        transferJob = activity.scope.launch {
+            val result = ShelfIO.read { active ->
+                fun allowed() = active() && owner == ReadingSync.owner(ctx)
+                check(allowed())
+                work(::allowed)
+            }
             busy = false
-            transfer = null
+            transferJob = null
             if (gone) return@launch
             cancel.visibility = View.GONE
-            if (!token.get()) status.text = "취소했습니다. 책을 다시 선택할 수 있습니다."
+            if (owner != ReadingSync.owner(ctx)) status.text = "취소했습니다. 책을 다시 선택할 수 있습니다."
             else result.onSuccess(done).onFailure {
                 status.text = when {
                     it is NoSuchElementException || (it as? SyncHttpError)?.status == 404 ->
@@ -225,5 +232,5 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         }
     }
 
-    override fun onDestroy() { gone = true; transfer?.set(false) }
+    override fun onDestroy() { gone = true; transferJob?.cancel() }
 }

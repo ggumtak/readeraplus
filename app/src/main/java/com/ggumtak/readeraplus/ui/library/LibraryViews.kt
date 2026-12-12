@@ -115,13 +115,13 @@ internal interface SelectableHolder {
 /** Box icon for a check state (static vectors: the platform check marks animate, a run of e-ink frames). */
 internal fun checkIcon(checked: Boolean): Int = if (checked) R.drawable.ic_check_box else R.drawable.ic_check_box_outline_blank
 
-/** Sets the visibility unless the view already has it (no relayout request, no repaint for a no-op). */
 // Recycled rows often have the same status, author and format. Avoid rebuilding
 // a TextView layout and emitting a text-change event for an unchanged string.
 private fun TextView.bindLabel(value: String) {
     if (!value.contentEquals(text)) text = value
 }
 
+/** Sets the visibility unless the view already has it (no relayout request, no repaint for a no-op). */
 private fun View.show(visibility: Int) {
     if (this.visibility != visibility) this.visibility = visibility
 }

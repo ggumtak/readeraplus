@@ -7,13 +7,12 @@ import android.widget.EditText
 import android.widget.ScrollView
 import com.ggumtak.readeraplus.data.Book
 import com.ggumtak.readeraplus.sync.CloudBooks
+import com.ggumtak.readeraplus.sync.ShelfIO
 import com.ggumtak.readeraplus.sync.ReadingSync
 import com.ggumtak.readeraplus.ui.kit.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Positions always refer to All books, even when the menu was opened from search. */
 internal fun LibraryActivity.choosePosition(book: Book) {
@@ -45,8 +44,8 @@ internal fun LibraryActivity.choosePosition(book: Book) {
     var task: Job? = null
     dialog.setOnDismissListener { task?.cancel() }
     task = scope.launch {
-        val plan = runCatching {
-            withContext(Dispatchers.IO) { ReadingSync.placement(applicationContext, book.id, owner) { isActive } }
+        val plan = ShelfIO.read { active ->
+            ReadingSync.placement(applicationContext, book.id, owner, active)
         }.getOrNull()
         if (!isActive || !dialog.isShowing) return@launch
         if (plan == null) {
@@ -70,8 +69,8 @@ internal fun LibraryActivity.choosePosition(book: Book) {
             move.isEnabled = false
             info.text = "책을 확인하는 중…"
             task = scope.launch {
-                val result = runCatching {
-                    withContext(Dispatchers.IO) { ReadingSync.moveTo(applicationContext, plan, position - 1) { isActive } }
+                val result = ShelfIO.read { active ->
+                    ReadingSync.moveTo(applicationContext, plan, position - 1, active)
                 }
                 if (isActive && dialog.isShowing) {
                     if (result.isSuccess) {

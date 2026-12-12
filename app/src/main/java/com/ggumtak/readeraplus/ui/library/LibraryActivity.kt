@@ -61,6 +61,7 @@ import com.ggumtak.readeraplus.settings.LibraryListMode
 import com.ggumtak.readeraplus.settings.LibrarySort
 import com.ggumtak.readeraplus.sync.ReadingSync
 import com.ggumtak.readeraplus.sync.CloudBooks
+import com.ggumtak.readeraplus.sync.ShelfIO
 import com.ggumtak.readeraplus.settings.Settings
 import com.ggumtak.readeraplus.ui.kit.Ink
 import com.ggumtak.readeraplus.ui.kit.InkListView
@@ -1164,14 +1165,14 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
                 }.onFailure { showError(it) }
             } else {
                 val known = collectionMembers
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val books = Library.books(LibraryQuery(s, g, q), so) { isActive }
-                        val members = known ?: collectionMemberIds()
-                        val now = System.currentTimeMillis()
-                        members to books.map { BookRow.of(it, it.id in members, now) }
-                    }
+                fun rows(active: () -> Boolean): Pair<Set<Long>, List<BookRow>> {
+                    val books = Library.books(LibraryQuery(s, g, q), so, active)
+                    val members = known ?: collectionMemberIds()
+                    val now = System.currentTimeMillis()
+                    return members to books.map { BookRow.of(it, it.id in members, now) }
                 }
+                val result = if (so == LibrarySort.MANUAL) ShelfIO.read(::rows)
+                    else withContext(Dispatchers.IO) { runCatching { rows { isActive } } }
                 handler.removeCallbacks(loadingRunnable)
                 loadedOnce = true
                 result.onSuccess { (members, rows) ->
