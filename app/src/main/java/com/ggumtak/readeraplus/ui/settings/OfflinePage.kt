@@ -65,7 +65,7 @@ internal class OfflinePage(a: SettingsActivity) : SettingsPage(a, SettingsActivi
             pick(Intent.ACTION_OPEN_DOCUMENT, SettingsActivity.REQ_OFFLINE_OPEN)
         })
         body.addView(ctx.note("허용된 폴더나 USB에 파일을 저장해 옮깁니다. 인터넷이나 Drive 연결은 필요 없습니다."))
-        body.addView(ctx.note("휴지통, 온라인 전용 책, DRM 보호 책, 계정 인증 정보와 기기 권한은 옮기지 않습니다. 앱 설치 파일(APK)은 별도입니다."))
+        body.addView(ctx.note("내려받지 않은 책은 목록에 없을 수 있습니다. 휴지통, 온라인 전용 책, DRM 보호 책, 계정 인증 정보와 기기 권한은 옮기지 않습니다. 앱 설치 파일(APK)은 별도입니다."))
     }
 
     private fun exportPreview(plan: OfflineTransfer.Export) {
@@ -166,11 +166,12 @@ internal class OfflinePage(a: SettingsActivity) : SettingsPage(a, SettingsActivi
             "새로 복사 ${plan.count - plan.existing}권 · 기존 원본 사용 ${plan.existing}권"
         }
         body.addView(ctx.warning("$FORMAT · ${plan.count}권\n$summary"))
-        body.addView(ctx.note("책장 ${plan.collections}개 · 북마크 ${plan.bookmarks}개 · 하이라이트 ${plan.quotes}개"))
+        body.addView(ctx.note("컬렉션 ${plan.collections}개 · 본문 북마크 ${plan.bookmarks}개 · 하이라이트 ${plan.quotes}개\nPDF 필기·북마크 기록 ${plan.pdfNotes}건"))
         body.addView(ctx.infoRow("필요 공간 · 여유 공간", "${SettingsFormat.bytes(plan.bytes)} · ${SettingsFormat.bytes(plan.free)}"))
         names("파일 속 책", plan.titles)
+        names("확인이 필요한 책", plan.blockedTitles)
         when {
-            plan.conflicts > 0 -> body.addView(ctx.warning("휴지통이나 서재의 중복 파일을 확인하세요. 충돌을 해결한 뒤 파일을 다시 선택하세요."))
+            plan.conflicts > 0 -> body.addView(ctx.warning("휴지통, 중복 또는 변경된 원본을 확인하세요. 서재를 다시 스캔하고 충돌을 해결한 뒤 파일을 다시 선택하세요."))
             plan.free < plan.bytes -> body.addView(ctx.warning("저장 공간이 부족합니다. 여유 공간을 확보한 뒤 다시 선택하세요."))
             else -> {
                 body.addView(ctx.note("이 기기의 내 순서와 진도를 유지하고, 다른 진도는 북마크로 남깁니다. 노트와 기록은 합칩니다. 본인이 만든 파일만 가져오세요."))
@@ -180,7 +181,7 @@ internal class OfflinePage(a: SettingsActivity) : SettingsPage(a, SettingsActivi
                     work("가져오는 중", "같은 파일을 다시 선택하면 중복 없이 가져올 수 있습니다.", { task ->
                         read(uri, task) { OfflineTransfer.restore(activity.applicationContext, plan, it, settings, task::active) }
                     }) {
-                        home("가져오기 완료", "책 ${plan.count}권의 기록을 합쳤습니다. 서재에서 확인하세요.")
+                        home("가져오기 완료", "책 ${plan.count}권의 기록을 합쳤습니다. 서재에서 확인하세요. 옮긴 순서는 ‘내 순서’에서 볼 수 있습니다.")
                     }
                 })
             }

@@ -55,7 +55,10 @@ object Backup {
      * notes file ([PdfNoteFiles]) is only marked ([BackupBook.sourceId]); the write reads the file when it reaches
      * the book.
      */
-    internal fun snapshot(context: Context, busy: () -> Boolean): Snapshot? {
+    internal fun snapshot(context: Context, busy: () -> Boolean): Snapshot? =
+        snapshot(context, busy, includeSettings = true)
+
+    internal fun snapshot(context: Context, busy: () -> Boolean, includeSettings: Boolean): Snapshot? {
         Library.init(context)
         Settings.init(context)
         val db = Library.db()
@@ -94,7 +97,7 @@ object Backup {
         val reader = Settings.reader
         val app = Settings.app
         val styles = Settings.userStyles
-        val settings = try {
+        val settings = if (!includeSettings) null else try {
             SettingsJson.settingsToJson(reader, app, java.util.TreeMap(Settings.raw().all), styles)
         } catch (t: Throwable) {
             Log.w(TAG, "settings export failed", t)

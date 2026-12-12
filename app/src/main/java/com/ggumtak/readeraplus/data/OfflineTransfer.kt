@@ -23,7 +23,7 @@ internal object OfflineTransfer {
     internal class Original(val file: File, val size: Long, val title: String)
     class Export internal constructor(
         internal val header: ByteArray, internal val originals: Map<String, Original>,
-        val missing: List<String>, val excluded: List<String>,
+        val missing: List<String>, val excluded: List<String>, internal val sameOwner: () -> Boolean,
     ) {
         val count = originals.size
         val titles = originals.values.map { it.title }
@@ -33,10 +33,13 @@ internal object OfflineTransfer {
     internal data class Match(val id: Long, val file: File, val modified: Long)
     class Preview internal constructor(
         header: OfflineArchive.Header, internal val matches: Map<String, Match>,
-        val conflicts: Int, val free: Long, internal val owner: String?,
+        blocked: Set<String>, val free: Long, internal val owner: String?,
     ) {
         internal val digest = header.digest
         val count = header.unique.size
+        val conflicts = blocked.size
+        val blockedTitles = header.unique.filter { it.path in blocked }.map { it.title.ifBlank { it.fileName } }
+        val pdfNotes = header.data.books.count { it.pdfNotes != null }
         val existing = matches.values.count { it.id > 0L }
         val titles = header.unique.map { it.title.ifBlank { it.fileName } }
         val collections = header.data.collections.size
@@ -48,6 +51,10 @@ internal object OfflineTransfer {
     // Room for metadata, SQLite's WAL, PDF sidecars and directory entries on the same private volume.
     internal fun requiredSpace(sizes: Collection<Long>, headerSize: Int): Long =
         sizes.fold(16L * 1024 * 1024 + 3L * headerSize + 4096L * sizes.size, Math::addExact)
+
+    internal fun requireSpace(free: Long, required: Long) {
+        check(free >= required && required > 0) { NO_SPACE }
+    }
 
     private fun fileName(file: File, format: String): String {
         val clean = UriPaths.safeFileName(file.name, null, "Book")
@@ -73,7 +80,7 @@ internal object OfflineTransfer {
 
     fun prepare(context: Context, active: () -> Boolean): Export {
         val owner = ReadingSync.owner(context)
-        val snapshot = checkNotNull(Backup.snapshot(context) { !active() }).data
+        val snapshot = checkNotNull(Backup.snapshot(context, { !active() }, includeSettings = false)).data
         val missing = ArrayList<String>()
         val excluded = ArrayList<String>()
         val originals = linkedMapOf<String, Original>()
@@ -127,27 +134,30 @@ internal object OfflineTransfer {
             })
         val bytes = OfflineArchive.encode(data, active)
         check(active() && owner == ReadingSync.owner(context)) { CHANGED }
-        return Export(bytes, originals, missing, excluded)
+        val app = context.applicationContext
+        return Export(bytes, originals, missing, excluded) { ReadingSync.owner(app) == owner }
     }
 
     fun write(plan: Export, output: OutputStream, active: () -> Boolean) {
-        check(active() && plan.count > 0)
+        check(active() && plan.count > 0 && plan.sameOwner()) { CHANGED }
         val buffer = ByteArray(65536)
         OfflineArchive.writeHeader(output, plan.header)
         for ((hash, book) in plan.originals) {
-            check(active() && !Files.isSymbolicLink(book.file.toPath()) && book.file.length() == book.size) { CHANGED }
+            check(active() && plan.sameOwner() && !Files.isSymbolicLink(book.file.toPath()) && book.file.length() == book.size) { CHANGED }
             book.file.inputStream().use {
                 OfflineArchive.transfer(it, output, book.size, hash, buffer, active)
                 check(it.read() == -1) { CHANGED }
             }
         }
-        check(active())
+        check(active() && plan.sameOwner()) { CHANGED }
         OfflineArchive.finish(output)
     }
 
-    private data class Row(val id: Long, val path: String, val trashed: Boolean)
-    private fun rows() = Library.db().queryList("SELECT id, path, trashed FROM books ORDER BY id", null) {
-        Row(it.getLong(0), it.getString(1), it.getInt(2) != 0)
+    private data class Row(
+        val id: Long, val path: String, val trashed: Boolean, val size: Long, val modified: Long, val format: String,
+    )
+    private fun rows() = Library.db().queryList("SELECT id, path, trashed, size, mtime, format FROM books ORDER BY id", null) {
+        Row(it.getLong(0), it.getString(1), it.getInt(2) != 0, it.getLong(3), it.getLong(4), it.getString(5))
     }
 
     private class Inventory(
@@ -161,16 +171,21 @@ internal object OfflineTransfer {
         val lengths = header.sizes.values.toHashSet()
         val formats = header.unique.associate { it.path to it.format }
         val scratch = ByteArray(65536)
-        fun inspect(id: Long, file: File, trashed: Boolean) {
+        fun inspect(file: File, row: Row?) {
             check(active())
-            if (!file.isFile || file.length() !in lengths || Files.isSymbolicLink(file.toPath())) return
+            if (!file.isAbsolute || !file.isFile || file.length() !in lengths ||
+                Files.isSymbolicLink(file.toPath()) || !allowedSource(c, file)) return
             val stamp = file.lastModified()
             val hash = file.bookHash(active, scratch)
             if (header.sizes[hash] != file.length()) return
-            if (trashed || BookFormat.forFile(file.name)?.name != formats[hash] ||
-                matches.putIfAbsent(hash, Match(id, file, stamp)) != null) conflicts.add(hash)
+            // Even a correct payload must not attach another edition's stale DB row to this book.
+            val stale = row != null && (row.trashed || row.size != file.length() ||
+                row.modified != stamp || row.format != formats[hash])
+            if (stale || BookFormat.forFile(file.name)?.name != formats[hash] ||
+                !OfflineSource.eligible(file, formats.getValue(hash)) ||
+                matches.putIfAbsent(hash, Match(row?.id ?: 0L, file, stamp)) != null) conflicts.add(hash)
         }
-        for (row in rows) inspect(row.id, File(row.path), row.trashed)
+        for (row in rows) inspect(File(row.path), row)
         // A kill between the final rename and the DB commit leaves a *verified* orphan.
         // Reuse it on retry by content. Never adopt ignored files or search general device storage.
         val reserved = rows.mapTo(HashSet()) { it.path }
@@ -178,7 +193,7 @@ internal object OfflineTransfer {
         for (dir in File(c.filesDir, LIBRARY).listFiles().orEmpty()) {
             if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) continue
             for (file in dir.listFiles().orEmpty()) {
-                if (file.path !in reserved && BookFormat.forFile(file.name) != null) inspect(0L, file, false)
+                if (file.path !in reserved && BookFormat.forFile(file.name) != null) inspect(file, null)
             }
         }
         return Inventory(rows, matches, conflicts)
@@ -195,7 +210,7 @@ internal object OfflineTransfer {
             if (it.isFile && it.name.startsWith("pr-") && it.name.endsWith(".part")) it.delete()
         }
         check(active() && owner == ReadingSync.owner(context)) { CHANGED }
-        return Preview(header, inventory.matches, inventory.conflicts.size, context.filesDir.usableSpace, owner)
+        return Preview(header, inventory.matches, inventory.conflicts, context.filesDir.usableSpace, owner)
     }
 
     @Synchronized
@@ -206,7 +221,7 @@ internal object OfflineTransfer {
         require(plan.digest == header.digest) { "미리보기와 다른 파일입니다. 다시 선택하세요." }
         val dir = File(context.filesDir, PARTS)
         check(dir.isDirectory || dir.mkdirs()) { NO_SPACE }
-        check(dir.usableSpace >= plan.bytes) { NO_SPACE }
+        requireSpace(dir.usableSpace, plan.bytes)
         val staged = LinkedHashMap<String, File>()
         val buffer = ByteArray(65536)
         try {
@@ -215,7 +230,7 @@ internal object OfflineTransfer {
                 if (book.path in plan.matches) {
                     OfflineArchive.transfer(input, null, book.size, book.path, buffer, active)
                 } else {
-                    check(dir.usableSpace >= requiredSpace(listOf(book.size), header.length)) { NO_SPACE }
+                    requireSpace(dir.usableSpace, requiredSpace(listOf(book.size), header.length))
                     val part = File.createTempFile("pr-", ".part", dir)
                     staged[book.path] = part
                     part.outputStream().use {

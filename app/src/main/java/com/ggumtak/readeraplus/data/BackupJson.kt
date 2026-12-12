@@ -180,7 +180,7 @@ internal object BackupJson {
     const val VERSION = 1
 
     /** Log rows kept per book on restore (≈ 27 years of daily reading). */
-    private const val MAX_LOG_DAYS = 10_000
+    internal const val MAX_LOG_DAYS = 10_000
 
     /** Signature of a restored position's parse record: no parse has it (theirs are hex). */
     private const val STALE_TEXT_SIGNATURE = "restored"
@@ -190,7 +190,7 @@ internal object BackupJson {
     private const val MAX_RETURN_MARK = 1_000
     private const val MAX_ORIGIN_FIELD = 200
     /** Lookups kept per book on restore. */
-    private const val MAX_LOOKUPS = 50_000
+    internal const val MAX_LOOKUPS = 50_000
 
     fun fromBook(
         b: Book,

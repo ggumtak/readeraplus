@@ -19,6 +19,7 @@ internal object OfflineArchive {
     private val magic = "PRLIB\n".toByteArray()
     private const val END = 0x454E4421
     private const val MAX_METADATA = 16 * 1024 * 1024
+    private const val MAX_ROWS = 20_000
     private const val INVALID = "이전 파일이 잘못됐거나 손상되었습니다. 원본 기기에서 다시 내보내세요."
     private val hash = Regex("[0-9a-f]{64}")
 
@@ -28,6 +29,9 @@ internal object OfflineArchive {
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
 
     fun encode(data: BackupData, active: () -> Boolean): ByteArray {
+        check(data.books.size <= MAX_ROWS && data.books.all {
+            it.lookups.size <= BackupJson.MAX_LOOKUPS && it.readingLog.size <= BackupJson.MAX_LOG_DAYS
+        }) { "책 또는 기록이 이전 파일의 한도를 넘었습니다. 원본 기기의 기록은 유지됩니다." }
         val bytes = object : ByteArrayOutputStream() {
             override fun write(b: ByteArray, off: Int, len: Int) {
                 check(len <= MAX_METADATA - count) { "기록이 16MiB를 초과합니다. 기존 JSON 백업도 확인하세요." }
@@ -85,7 +89,7 @@ internal object OfflineArchive {
         require(root.getString("format") == BackupJson.FORMAT &&
             root.getInt("version") == BackupJson.VERSION && !root.has("origin")) { INVALID }
         val books = root.getJSONArray("books")
-        require(books.length() in 1..20_000) { INVALID }
+        require(books.length() in 1..MAX_ROWS) { INVALID }
         val data = BackupJson.parseObject(root)
         require(data.books.size == books.length() && data.settings != null) { INVALID }
         val types = HashMap<String, Pair<Long, String>>()
@@ -96,9 +100,12 @@ internal object OfflineArchive {
                 safeSegment(book.fileName) && !book.trashed && book.missingAt == 0L) { INVALID }
             val type = book.size to book.format
             require(types.getOrPut(book.path) { type } == type) { INVALID }
-            require(book.bookmarks.size == books.getJSONObject(i).getJSONArray("bookmarks").length() &&
-                book.quotes.size == books.getJSONObject(i).getJSONArray("quotes").length()) { INVALID }
-            if (books.getJSONObject(i).has("pdfNotes")) {
+            val raw = books.getJSONObject(i)
+            require(book.bookmarks.size == raw.getJSONArray("bookmarks").length() &&
+                book.quotes.size == raw.getJSONArray("quotes").length() &&
+                book.lookups.size == (raw.optJSONArray("lookups")?.length() ?: 0) &&
+                book.readingLog.size == (raw.optJSONArray("readingLog")?.length() ?: 0)) { INVALID }
+            if (raw.has("pdfNotes")) {
                 require(book.format == "PDF" && book.pdfNotes != null) { INVALID }
                 OfflineMerge.pdfNotes(null, book.pdfNotes)
             }
