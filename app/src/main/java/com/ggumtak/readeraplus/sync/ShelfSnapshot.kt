@@ -29,6 +29,7 @@ internal class ShelfSnapshot(private val owner: String?, private val active: () 
             a["lastModifiedTime"] as FileTime, a["ctime"] as FileTime)
     } catch (_: Exception) { null }
 
+    private val priority = PdfPageWork.Yield()
     private val scratch by lazy { ByteArray(64 * 1024) }
 
     // Private to one fetch. Skip only known *negative* candidates on the post-download
@@ -40,7 +41,7 @@ internal class ShelfSnapshot(private val owner: String?, private val active: () 
         if (!file.isFile || file.length() != item.size) return false
         val before = stamp(file)
         if (before != null && misses[path] == before) return false
-        val actual = try { file.bookHash(active, scratch) } catch (_: IOException) { return false }
+        val actual = try { file.bookHash(active, scratch, priority) } catch (_: IOException) { return false }
         check(active())
         if (before != null) {
             check(before == stamp(file))
@@ -61,7 +62,7 @@ internal class ShelfSnapshot(private val owner: String?, private val active: () 
                 if (hint != null && hint.owner == owner && hint.stamp == before &&
                     System.nanoTime() - hint.at in 0 until ttl) return@synchronized hint.hash
             }
-            val hash = try { file.bookHash(active, scratch) } catch (_: IOException) { return@synchronized null }
+            val hash = try { file.bookHash(active, scratch, priority) } catch (_: IOException) { return@synchronized null }
             check(active())
             if (before != null) {
                 if (before != stamp(file)) return@synchronized null

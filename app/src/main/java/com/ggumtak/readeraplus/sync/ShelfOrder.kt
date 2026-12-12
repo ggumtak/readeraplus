@@ -111,7 +111,9 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
 }
 
 /** Never trust a filename, row id or an unchanged mtime as proof of identity. */
-internal fun File.bookHash(active: () -> Boolean = { true }, buffer: ByteArray = ByteArray(65536)): String {
+internal fun File.bookHash(
+    active: () -> Boolean = { true }, buffer: ByteArray = ByteArray(65536), priority: PdfPageWork.Yield? = null,
+): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val size = length()
     val stamp = lastModified()
@@ -121,6 +123,7 @@ internal fun File.bookHash(active: () -> Boolean = { true }, buffer: ByteArray =
             val n = input.read(buffer)
             if (n < 0) break
             digest.update(buffer, 0, n)
+            priority?.betweenBlocks()
         }
     }
     check(length() == size && lastModified() == stamp)

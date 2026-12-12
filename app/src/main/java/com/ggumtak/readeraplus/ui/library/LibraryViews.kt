@@ -301,6 +301,9 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
     private val more: ImageButton
     private var row: BookRow? = null
 
+    /** Icon currently set per action button (avoids re-inflating vector drawables on every bind). */
+    private val shownIcons = HashMap<ImageButton, Int>(8)
+
     init {
         root = ctx.vertical { layoutParams = AbsListView.LayoutParams(MATCH_PARENT, WRAP_CONTENT) }
         val card = ctx.horizontal {
@@ -342,6 +345,7 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
         val actionsRow = ctx.horizontal()
         fun btn(res: Int, desc: String, onClick: (BookRow) -> Unit): ImageButton =
             ctx.cardButton(actions, res, desc) { row?.let(onClick) }.apply {
+                shownIcons[this] = res // CardButton already installed the default drawable.
                 layoutParams = LinearLayout.LayoutParams(0, ctx.dp(48), 1f)
             }
         fav = btn(R.drawable.ic_star, Shelf.FAVORITES.label) { actions.toggleFlag(it, BookFlag.FAVORITE) }
@@ -390,9 +394,6 @@ internal class BookCardHolder(private val ctx: Context, private val actions: Boo
         coll.show(flags)
         more.show(if (selecting) View.INVISIBLE else View.VISIBLE)
     }
-
-    /** Icon currently set per action button (avoids re-inflating vector drawables on every bind). */
-    private val shownIcons = HashMap<ImageButton, Int>(8)
 
     private fun setIcon(button: ImageButton, res: Int) {
         if (shownIcons[button] == res) return

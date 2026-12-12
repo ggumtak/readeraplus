@@ -4,6 +4,8 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.RejectedExecutionException
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -35,8 +37,37 @@ internal object ShelfIO {
         }
 }
 
+/** A running PDF page, never a queued request. The renderer never waits on shelf IO. */
+internal class PdfPageWork : AutoCloseable {
+    private val done = CountDownLatch(1)
+
+    private companion object {
+        val current = AtomicReference<PdfPageWork?>()
+    }
+
+    init { current.set(this) }
+
+    override fun close() {
+        current.compareAndSet(this, null)
+        done.countDown()
+    }
+
+    /** Per bulk operation. At most one short wait per page, even if rendering stalls. */
+    class Yield {
+        private var last: PdfPageWork? = null
+
+        fun betweenBlocks() {
+            val page = current.get() ?: return
+            if (page === last) return
+            last = page
+            page.done.await(4, TimeUnit.MILLISECONDS)
+        }
+    }
+}
+
 internal fun InputStream.receiveVerified(book: ShelfBook, target: File, active: () -> Boolean) {
     val digest = MessageDigest.getInstance("SHA-256")
+    val priority = PdfPageWork.Yield()
     var remaining = book.size
     val buffer = ByteArray(64 * 1024)
     target.outputStream().use { output ->
@@ -48,6 +79,7 @@ internal fun InputStream.receiveVerified(book: ShelfBook, target: File, active: 
             remaining -= n
             digest.update(buffer, 0, n)
             output.write(buffer, 0, n)
+            if (remaining > 0) priority.betweenBlocks()
         }
     }
     check(active())

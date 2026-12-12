@@ -1,5 +1,6 @@
 package com.ggumtak.readeraplus.reader.pdf
 
+import com.ggumtak.readeraplus.sync.PdfPageWork
 import com.ggumtak.readeraplus.sync.ReadingSync
 import com.ggumtak.readeraplus.sync.SyncPoint
 import android.annotation.SuppressLint
@@ -169,7 +170,7 @@ class PdfActivity : Activity() {
     private var insets = IntArray(4)
     /** How the page being fetched for display starts when zoomed (see [goTo]). */
     private var showFromEnd = false
-    private var resumed = false
+    @Volatile private var resumed = false
 
     private val app: AppSettings get() = Settings.app
 
@@ -627,6 +628,7 @@ class PdfActivity : Activity() {
             val p = pages
             // A queued prefetch the reader has already moved past (fast turns, a slider jump): not rendered.
             val stale = abs(index - wantedPage) > 1
+            val pageWork = if (resumed && p != null && !stale) PdfPageWork() else null
             val result = if (p == null || stale) null else try {
                 val w = p.pageWidth(index)
                 val h = p.pageHeight(index)
@@ -640,6 +642,8 @@ class PdfActivity : Activity() {
             } catch (t: Throwable) {
                 Log.w(TAG, "page $index render failed", t)
                 null
+            } finally {
+                pageWork?.close()
             }
             handler.post {
                 if (gen != generation || isDestroyed) return@post
