@@ -49,6 +49,19 @@ abstract class PerfBase {
         report("$label.readMiB", (stat("io", "rchar") - bytes) / 1048576.0)
     }
 
+    private fun fixtureHash(file: File): String {
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65536)
+        file.inputStream().use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                sha.update(buf, 0, n)
+            }
+        }
+        return sha.digest().hex()
+    }
+
     @Test fun measure() {
         val c = RuntimeEnvironment.getApplication()
         val prefs = c.getSharedPreferences("reading_sync", 0)
@@ -64,23 +77,35 @@ abstract class PerfBase {
         } finally { db.endTransaction() }
         val canvas = Canvas(Bitmap.createBitmap(320, 560, Bitmap.Config.ARGB_8888))
         report("appCreate", System.getProperty("appNanos").toLong() / 1e6)
+        lateinit var a: LibraryActivity
         timed("launcher") {
-            val a = Robolectric.buildActivity(LibraryActivity::class.java).setup().get()
+            a = Robolectric.buildActivity(LibraryActivity::class.java).setup().get()
             waitUntil { (a.field("shownRows") as List<*>).size == files.size }
             loop.idle()
             draw(a, canvas)
         }
-        val order = files.take(32).fold(ShelfOrder()) { o, f -> o.front(f.bookHash(), f.length()) }
-        prefs.edit().putString("order.v1", order.encode()).commit()
         repeat(3) {
             timed("recent") { check(Library.books(LibraryQuery(), LibrarySort.RECENT).size == 1024) }
-            timed("manual") { check(Library.books(LibraryQuery(), LibrarySort.MANUAL).first().fileName == files[31].name) }
-            timed("cloud") { check(CloudBooks.list(c).count { it.local != null } == 32) }
         }
-        val entry = CloudBooks.list(c).single { it.item.name == "receive.epub" }
+        val list = listOf("listView", "gridView").map { a.field(it) as android.widget.AbsListView }
+            .first { it.isShown && it.count == files.size }
+        loop.idle()
+        repeat(128) { i ->
+            val start = System.nanoTime()
+            list.scrollListBy(list.height * 3 / 4)
+            loop.idle()
+            draw(a, canvas)
+            if (i == 127) check(list.firstVisiblePosition >= 100) { "Only reached ${list.firstVisiblePosition}, height ${list.height}" }
+            report("scroll", (System.nanoTime() - start) / 1e6)
+        }
+        report("scroll.last", list.lastVisiblePosition)
+        report("scroll.rssMiB", stat("status", "VmRSS") / 1024.0)
+        val item = FileShelf.open(c, checkNotNull(AccountVault.read(c))).list().single { it.name == "receive.epub" }
+        val entry = CloudBooks.Entry(item, null, "A")
         for (ext in listOf("epub", "pdf")) {
             val book = Library.addOrUpdateFile(File(root, "sample.$ext"))!!
             val pdf = ext == "pdf"
+            if (pdf) { PdfCalls.opens.set(0); PdfCalls.renders.set(0) }
             val type = if (pdf) PdfActivity::class.java else ReaderActivity::class.java
             val intent = Intent(c, type).putExtra(ReaderActivity.EXTRA_BOOK_ID, book.id)
             lateinit var activity: Activity
@@ -105,8 +130,9 @@ abstract class PerfBase {
                 }
                 draw(activity, canvas)
             }
-            repeat(3) { turn() }
-            for (load in listOf(false, true)) {
+            timed("$ext.firstTurn") { turn() }
+            repeat(2) { turn() }
+            for (load in if (System.getProperty("busyFirst").toBoolean()) listOf(true, false) else listOf(false, true)) {
                 val name = "$ext." + if (load) "busy" else "idle"
                 val dir = com.ggumtak.readeraplus.ui.library.LibraryImport.booksDir(c)
                 val task = FutureTask { CloudBooks.fetch(c, entry) }
@@ -118,7 +144,7 @@ abstract class PerfBase {
                 var peak = 0L
                 var heap = 0L
                 val runtime = Runtime.getRuntime()
-                repeat(24) {
+                repeat(32) {
                     loop.idle()
                     if (load) check(!task.isDone)
                     val start = System.nanoTime()
@@ -133,10 +159,19 @@ abstract class PerfBase {
                 if (load) {
                     val received = task.get()
                     report("$ext.fetch", (System.nanoTime() - begin) / 1e6)
-                    check(File(received.path).bookHash() == entry.item.hash)
+                    check(fixtureHash(File(received.path)) == entry.item.hash)
                     Library.remove(received.id, true)
                 }
             }
+        }
+        report("pdf.nativeOpens", PdfCalls.opens.get())
+        report("pdf.renders", PdfCalls.renders.get())
+        report("read.hwmMiB", stat("status", "VmHWM") / 1024.0)
+        val order = files.take(32).fold(ShelfOrder()) { o, f -> o.front(fixtureHash(f), f.length()) }
+        prefs.edit().putString("order.v1", order.encode()).commit()
+        repeat(3) {
+            timed("manual") { check(Library.books(LibraryQuery(), LibrarySort.MANUAL).first().fileName == files[31].name) }
+            timed("cloud") { check(CloudBooks.list(c).count { it.local != null } == 34) }
         }
     }
 }

@@ -200,6 +200,7 @@ class PdfDocumentBridge {
     companion object {
         @JvmStatic @Implementation fun nativeGetPageCount(document: Long) = pages().size
         @JvmStatic @Implementation fun nativeOpenPageAndGetSize(document: Long, index: Int, point: Point): Long {
+            PdfCalls.opens.incrementAndGet()
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(pages()[index].path, opts)
             point.set(opts.outWidth, opts.outHeight)
@@ -212,10 +213,16 @@ class PdfDocumentBridge {
 class PdfPageBridge {
     @RealObject lateinit var page: PdfRenderer.Page
     @Implementation fun render(target: Bitmap, clip: Rect?, transform: Matrix?, mode: Int) {
+        PdfCalls.renders.incrementAndGet()
         val bitmap = checkNotNull(BitmapFactory.decodeFile(pages()[page.index].path))
         val canvas = Canvas(target)
         if (clip != null) canvas.clipRect(clip)
         canvas.drawBitmap(bitmap, transform ?: Matrix(), null)
         bitmap.recycle()
     }
+}
+
+object PdfCalls {
+    val opens = java.util.concurrent.atomic.AtomicInteger()
+    val renders = java.util.concurrent.atomic.AtomicInteger()
 }
