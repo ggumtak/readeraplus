@@ -4,6 +4,11 @@ import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Point
+import android.graphics.Rect
+import android.graphics.pdf.PdfRenderer
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -27,7 +32,7 @@ import java.io.File
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], qualifiers = "ko-w320dp-h600dp-mdpi")
+@Config(sdk = [29], shadows = [PdfDocumentBridge::class, PdfPageBridge::class], qualifiers = "ko-w320dp-h600dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RenderTest {
     private val root = File(System.getProperty("shots"))
@@ -91,6 +96,13 @@ class RenderTest {
         check(runCatching { CloudBooks.fetch(c, d) }.isFailure)
         CloudBooks.setEnabled(c, true)
         val other = File(dir, d.item.name).apply { writeBytes(ByteArray(d.item.size.toInt())) }
+        val pdfRow = label(s, "달 관찰 일지")
+        (pdfRow.parent.parent as View).performClick()
+        var pdfLaunch: android.content.Intent? = null
+        waitFor {
+            pdfLaunch = Shadows.shadowOf(s).nextStartedActivity
+            pdfLaunch?.component?.className?.endsWith(".PdfActivity") == true
+        }
         val pdf = CloudBooks.fetch(c, d)
         assertArrayEquals(File(root, "sample.pdf").readBytes(), File(pdf.path).readBytes())
         assertArrayEquals(ByteArray(d.item.size.toInt()), other.readBytes())
@@ -106,11 +118,13 @@ class RenderTest {
         ReadingSync.refreshOrder(c)
         assertEquals(pdf.id, Library.books(LibraryQuery(), LibrarySort.MANUAL).first().id)
         (row.parent.parent as View).performClick()
-        waitFor { Shadows.shadowOf(s).peekNextStartedActivity() != null }
-        val read = Shadows.shadowOf(s).nextStartedActivity
-        check(read.component!!.className.endsWith("ReaderActivity"))
+        var read: android.content.Intent? = null
+        waitFor {
+            read = Shadows.shadowOf(s).nextStartedActivity
+            read?.component?.className == ReaderActivity::class.java.name
+        }
         Settings.saveApp(Settings.app.copy(einkMode = EINK_MODE_HD))
-        val r = Robolectric.buildActivity(ReaderActivity::class.java, read).setup().get()
+        val r = Robolectric.buildActivity(ReaderActivity::class.java, checkNotNull(read)).setup().get()
         repeat(35) { Thread.sleep(40); Shadows.shadowOf(Looper.getMainLooper()).idle() }
         shot(r, "reader")
         RuntimeEnvironment.setQualifiers("+night")
@@ -119,19 +133,31 @@ class RenderTest {
         label(dark, "불러오기").performClick()
         label(dark, "바다의 기록")
         shot(dark, "large-night")
+        val pdfActivity = Robolectric.buildActivity(com.ggumtak.readeraplus.reader.pdf.PdfActivity::class.java,
+            checkNotNull(pdfLaunch)).setup().get()
+        repeat(35) { Thread.sleep(40); Shadows.shadowOf(Looper.getMainLooper()).idle() }
+        val current = pdfActivity.javaClass.getDeclaredField("current").apply { isAccessible = true }
+        assertEquals(3, current.getInt(pdfActivity))
+        shot(pdfActivity, "pdf")
     }
 
-    @Test @Config(application = Application::class)
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], application = Application::class)
+class UpgradeRenderTest {
+    @Test
     fun existingInstallation() {
         val c = RuntimeEnvironment.getApplication()
-        val f = File(root, "sample.epub")
+        val f = File(System.getProperty("shots"), "sample.epub")
         c.openOrCreateDatabase(PreviousSchema.DB_NAME, 0, null).use { db ->
             PreviousSchema.CREATE_ALL.forEach { db.execSQL(it) }
             db.version = PreviousSchema.DB_VERSION
             db.execSQL("INSERT INTO books(id,path,file_name,size,mtime,format,pos_offset,favorite) " +
                 "VALUES(42,?,'old.epub',?,?,'EPUB',77,1)", arrayOf(f.path, f.length(), f.lastModified()))
         }
-        val prefs = connect(c)
+        val prefs = c.getSharedPreferences("reading_sync", 0)
+        prefs.edit().putString("account", "A").putString("user", "test").putBoolean("dav", true).commit()
         val doc = "pr1_" + f.bookHash()
         val offline = SyncRecord(UUID.randomUUID().toString(), SyncPoint(0, 77, .01f, ""))
         val pending = JSONObject().put("base", "old").put("record", offline.encode())
@@ -142,5 +168,34 @@ class RenderTest {
         assertEquals(1800, ReadingSync.open(c, book)?.opening?.offset)
         assertEquals(doc to offline, ReadingSync.conflicts(c).single())
         assertTrue(Library.book(42)!!.favorite)
+    }
+}
+
+// API 29's native PdfRenderer is absent on the JVM. Use the actual fixture pages rasterized
+// with Poppler. PdfActivity, its position lookup, page selection and viewport remain unchanged.
+private fun pages() = File(System.getProperty("shots")).listFiles()!!.filter { it.name.startsWith("page-") }.sorted()
+
+@Implements(PdfRenderer::class)
+class PdfDocumentBridge {
+    companion object {
+        @JvmStatic @Implementation fun nativeGetPageCount(document: Long) = pages().size
+        @JvmStatic @Implementation fun nativeOpenPageAndGetSize(document: Long, index: Int, point: Point): Long {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(pages()[index].path, opts)
+            point.set(opts.outWidth, opts.outHeight)
+            return index + 1L
+        }
+    }
+}
+
+@Implements(PdfRenderer.Page::class)
+class PdfPageBridge {
+    @RealObject lateinit var page: PdfRenderer.Page
+    @Implementation fun render(target: Bitmap, clip: Rect?, transform: Matrix?, mode: Int) {
+        val bitmap = checkNotNull(BitmapFactory.decodeFile(pages()[page.index].path))
+        val canvas = Canvas(target)
+        if (clip != null) canvas.clipRect(clip)
+        canvas.drawBitmap(bitmap, transform ?: Matrix(), null)
+        bitmap.recycle()
     }
 }
