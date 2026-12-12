@@ -208,3 +208,65 @@ class DriveFlowTest : OfflineFlow() {
         check(ReadingSync.owner(c) == owner && drive.calls == 6)
     }
 }
+
+/** Separate short check. No identity in saved UI state or app-to-app results. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], qualifiers = "ko-w320dp-h600dp-mdpi", shadows = [Available::class, Grants::class, MemoryVault::class])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class DriveAccountTest : OfflineFlow() {
+    @Test fun revealOnlyForConnectedSession() {
+        val drive = DriveFixture()
+        URL.setURLStreamHandlerFactory { if (it == "https") drive else null }
+        val prefs = c.getSharedPreferences("reading_sync", 0)
+        val guest = ShelfOrder().front("a".repeat(64), 42).encode()
+        check(prefs.edit().putString("localOrder.v1", guest).putBoolean("orderPending", false).commit())
+        val page = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val show = "연결된 Google 계정 확인"
+        val account = "synthetic"
+        fun hidden() = check(account !in page.get().visibleText())
+        fun connect(first: Boolean) {
+            Grants.step = if (first) "GRANTED" else "FORBIDDEN"
+            Grants.requests = 0
+            page.get().tap(if (first) "Google Drive 연결" else "Google 권한 다시 연결")
+            hidden()
+            val request = shadowOf(page.get()).nextStartedActivityForResult
+            check(request.intent.extras?.keySet() == setOf("reauthorize"))
+            check(request.intent.getBooleanExtra("reauthorize", first) == !first)
+            val child = Robolectric.buildActivity(DriveConnectActivity::class.java, request.intent).setup().get()
+            val result = shadowOf(child)
+            if (first) result.callOnActivityResult(result.nextStartedActivityForResult.requestCode, RESULT_OK,
+                Intent().putExtra(AccountManager.KEY_ACCOUNT_NAME, account))
+            child.await { child.isFinishing }
+            check(result.resultCode == if (first) RESULT_OK else RESULT_CANCELED)
+            if (first) check(result.resultIntent == null)
+            else checkNotNull(result.resultIntent).let {
+                check(it.extras?.keySet() == setOf("driveIssue") && it.getStringExtra("driveIssue") == "FORBIDDEN")
+            }
+            shadowOf(page.get()).callOnActivityResult(request.requestCode, result.resultCode, result.resultIntent)
+            hidden()
+        }
+        page.get().tap("동기화 서재")
+        check(show !in page.get().visibleText())
+        connect(true)
+        check(prefs.getString("localOrder.v1", null) == guest && ReadingSync.order(c).moves.isEmpty())
+        check(!CloudBooks.enabled(c) && !ReadingSync.orderPending(c))
+        val owner = checkNotNull(ReadingSync.owner(c))
+        page.get().shot("account-collapsed")
+        page.get().tap(show)
+        val button = page.get().label("연결 계정 · $account\n계정 숨기기")
+        check(!button.isSaveEnabled && account == MemoryVault.saved?.user)
+        page.get().shot("account-revealed")
+        check(button.performClick())
+        hidden()
+        page.get().tap(show)
+        page.pause()
+        hidden()
+        page.resume().recreate()
+        hidden()
+        page.get().tap(show)
+        connect(false)
+        check("Drive 접근이 거부" in page.get().visibleText() && show !in page.get().visibleText())
+        check(ReadingSync.owner(c) == owner && drive.calls == 2)
+        page.get().shot("account-error")
+    }
+}
