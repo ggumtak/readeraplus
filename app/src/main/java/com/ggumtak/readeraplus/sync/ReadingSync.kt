@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.ggumtak.readeraplus.data.Book
 import com.ggumtak.readeraplus.data.Library
 import com.ggumtak.readeraplus.data.LibraryQuery
+import com.ggumtak.readeraplus.data.OfflinePreferences
 import com.ggumtak.readeraplus.settings.LibrarySort
 import org.json.JSONObject
 import java.io.File
@@ -181,7 +182,8 @@ internal object ReadingSync {
     fun sorted(c: Context, books: List<Book>, active: () -> Boolean = { true }): List<Book> {
         val owner = owner(c)
         val order = order(c)
-        if (order.moves.isEmpty() || books.size < 2) return books
+        if (books.size < 2) return books
+        if (order.moves.isEmpty()) return OfflinePreferences.displayTail(c, owner, books)
         val sizes = order.moves.values.mapTo(hashSetOf()) { it.size }
         val p = prefs(c)
         val snapshot = ShelfSnapshot(owner) { active() && p.getString("account", null) == owner }
@@ -196,7 +198,7 @@ internal object ReadingSync {
         check(active() && owner(c) == owner)
         return buildList(books.size) {
             for (key in order.keys()) placed[key]?.let { addAll(it) }
-            addAll(tail)
+            addAll(OfflinePreferences.displayTail(c, owner, tail))
         }
     }
 

@@ -46,6 +46,7 @@ class SettingsActivity : Activity() {
         /** Backup file export / restore. */
         const val PAGE_SYNC = "progress_sync"
         const val PAGE_BACKUP = "backup"
+        const val PAGE_OFFLINE = "offline_transfer"
         /** Dictionary, translator and web search. */
         const val PAGE_LOOKUP = "lookup"
         /** Version, licenses, device info. */
@@ -81,6 +82,8 @@ class SettingsActivity : Activity() {
         internal const val REQ_ADD_EXCLUDED_FOLDER = 4102
         internal const val REQ_BACKUP_CREATE = 4201
         internal const val REQ_BACKUP_RESTORE = 4202
+        internal const val REQ_OFFLINE_CREATE = 4203
+        internal const val REQ_OFFLINE_OPEN = 4204
         internal const val REQ_FONT_IMPORT = 4301
         internal const val REQ_STORAGE_PERMISSION = 4401
 
@@ -146,6 +149,7 @@ class SettingsActivity : Activity() {
         PAGE_SCAN -> ScanPage(this)
         PAGE_SYNC -> ProgressSyncPage(this)
         PAGE_BACKUP -> BackupPage(this)
+        PAGE_OFFLINE -> OfflinePage(this)
         PAGE_LOOKUP -> LookupPage(this)
         PAGE_ABOUT -> AboutPage(this)
         PAGE_WIFI -> WifiTransferPage(this)

@@ -40,13 +40,17 @@ internal object BackupSql {
     /** The dedupe keys of one book: word_key, section, start_offset, created_at. */
     const val SELECT_LOOKUP_KEYS_OF_BOOK =
         "SELECT word_key, section, start_offset, created_at FROM lookups WHERE book_id = ?"
+    const val SELECT_OFFLINE_LOOKUPS =
+        "SELECT word_key, section, start_offset, created_at, note FROM lookups WHERE book_id = ?"
     /** Args: book_id, word, word_key, section, start, end, context, chapter, frac, sig, via, app, note, created_at. */
     const val INSERT_LOOKUP = "INSERT INTO lookups(book_id, word, word_key, section, start_offset, end_offset, context, " +
         "chapter, frac, sig, via, app, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
     /** last_read_at, favorite, to_read, have_read, trashed, review, review_at, encoding, missing_at. */
-    const val SELECT_BOOK_STATE = "SELECT last_read_at, favorite, to_read, have_read, trashed, review, review_at, " +
-        "encoding, missing_at FROM books WHERE id = ?"
+    private const val STATE = "last_read_at, favorite, to_read, have_read, trashed, review, review_at, encoding, missing_at"
+    const val SELECT_BOOK_STATE = "SELECT $STATE FROM books WHERE id = ?"
+    const val SELECT_OFFLINE_STATE =
+        "SELECT $STATE, pos_section, pos_offset, progress, meta_locked FROM books WHERE id = ?"
     /**
      * The merged row ([BackupMerge.book]). Args: favorite, to_read, have_read, trashed, review, review_at, encoding,
      * missing_at, reading_seconds (the larger value wins), added_at (the earlier value wins), id.

@@ -46,15 +46,18 @@ internal class BackupPage(a: SettingsActivity) : SettingsPage(a, SettingsActivit
 
     override fun build(): View {
         val body = ctx.pageBody()
-        body.section("백업")
+        body.addView(ctx.navRow("오프라인 이전", "책 원본과 독서 기록을 한 파일로 옮기기") {
+            if (!busy) activity.push(SettingsActivity.PAGE_OFFLINE)
+        })
+        body.section("기록 백업 · JSON")
         exportRow = ctx.row("백업 파일 만들기", lastBackupText()) { createBackup() }.also(body::addView)
         backupStatus = statusLine(body)
         // About every backup, manual or automatic: here, not under 자동 백업 only.
-        body.addView(ctx.note(R3Rows.BACKUP_PRIVACY))
+        body.addView(ctx.note("JSON 백업에는 책 원본이 없습니다. " + R3Rows.BACKUP_PRIVACY))
 
         addAutoBackup(body)
 
-        body.section("복원")
+        body.section("기록 복원 · JSON")
         body.addView(ctx.row("목록에서 복원", "${location()} 등에서 찾은 백업") { listBackups() })
         body.addView(ctx.row("파일에서 복원", "백업 파일을 직접 고릅니다") { pickRestore() })
         restoreStatus = statusLine(body)

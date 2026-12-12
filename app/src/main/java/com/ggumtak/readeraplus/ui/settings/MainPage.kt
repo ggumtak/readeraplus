@@ -95,7 +95,7 @@ internal class MainPage(a: SettingsActivity) :
     private fun addData(body: LinearLayout, app: AppSettings) {
         body.section("기록·데이터")
         body.addView(ctx.navRow("읽기 기록", "읽은 시간 · 연속 기록 · 다 읽은 책") { activity.push(SettingsActivity.PAGE_STATS) })
-        body.addView(ctx.navRow("동기화 서재", "내 기기에서 책 파일 · 읽던 위치 이어받기") { activity.push(SettingsActivity.PAGE_SYNC) })
+        body.addView(ctx.navRow("동기화 서재", "Drive · WebDAV로 책과 진도 동기화") { activity.push(SettingsActivity.PAGE_SYNC) })
         backupRow = ctx.navRow("백업·복원", backupSummary(app)) { activity.push(SettingsActivity.PAGE_BACKUP) }.also(body::addView)
         cacheRow = ctx.row("캐시 비우기", "계산 중…") { clearCache() }.also(body::addView)
     }
@@ -151,7 +151,8 @@ internal class MainPage(a: SettingsActivity) :
 
     private fun lookupSummary(app: AppSettings): String = "웹 검색: ${WebEngines.nameOf(app.webSearchUrl)}"
 
-    private fun backupSummary(app: AppSettings): String = if (app.autoBackup) "자동 백업 켜짐" else "자동 백업 꺼짐"
+    private fun backupSummary(app: AppSettings): String =
+        "오프라인 이전 · " + if (app.autoBackup) "자동 백업 켜짐" else "자동 백업 꺼짐"
 
     /** "12MB · 표지 · 색인 · 페이지 정보": the size first, then what the cache holds. */
     private fun cacheSummary(size: Long): String = "${SettingsFormat.bytes(size)} · 표지 · 색인 · 페이지 정보"

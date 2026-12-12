@@ -482,6 +482,10 @@ internal object BackupJson {
         } catch (e: JSONException) {
             throw IllegalArgumentException("백업 파일이 아니거나 손상되었습니다", e)
         }
+        return parseObject(root)
+    }
+
+    internal fun parseObject(root: JSONObject): BackupData {
         if (!root.has("books") && !root.has("settings") && root.optString("format") != FORMAT) {
             throw IllegalArgumentException("PureReader 백업 파일이 아닙니다")
         }
