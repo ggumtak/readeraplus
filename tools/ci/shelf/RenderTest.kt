@@ -132,6 +132,10 @@ class RenderTest {
         try {
             waitFor { started.count == 0L }
             check((pdfRow.parent.parent as View).performClick())
+            // The click itself must publish progress, even before the disk lane is free.
+            check(views(s.window.decorView).filterIsInstance<TextView>().any {
+                it.isShown && it.text.startsWith("받는 중")
+            })
             val cancel = label(s, "취소")
             check(cancel.isShown && cancel.performClick())
             label(s, "취소했습니다")

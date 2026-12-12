@@ -24,7 +24,7 @@ prepare() {
     fi
     if [[ -z ${CONTROLS:-} && $code != R ]]; then
         cp tools/ci/shelf/QueueProbe.kt "$tests/"
-        if [[ $code == P ]]; then
+        if [[ $code == P && -z ${PRIORITY:-} ]]; then
             sed -i 's/ShelfIO.read { stream() }.getOrThrow()/ShelfIO.run({ true }, stream)/' "$tests/QueueProbe.kt"
         else
             # Invoke the same suspend boundary as the UI. The benchmark waits on its test thread.
@@ -37,6 +37,13 @@ private fun <T> bulk(block: (() -> Boolean) -> T): T =
     kotlinx.coroutines.runBlocking { ShelfIO.read(block).getOrThrow() }
 KOTLIN
         fi
+    fi
+    if [[ -n ${PRIORITY:-} && $code == N ]]; then
+        # Disposable probe only. Count only actual render/stream overlap, not every block.
+        io="$dir/app/src/main/java/$pkg/sync/ShelfIO.kt"
+        sed -i '/page.done.await/i\            yieldCount.incrementAndGet()' "$io"
+        echo 'internal val yieldCount = java.util.concurrent.atomic.AtomicInteger()' >> "$io"
+        sed -i '/report("\$ext.fetch"/a\                    report("$ext.yields", yieldCount.getAndSet(0))' "$tests/Perf.kt"
     fi
     cp tools/ci/shelf/setup.sh "$dir/"
     (
@@ -52,11 +59,11 @@ if [[ -n ${CONTROLS:-} ]]; then
     prepare e893bd4 N ui/library/LibraryViews.kt
 else
     prepare a38bb05 R
-    prepare e893bd4 P
+    if [[ -n ${PRIORITY:-} ]]; then prepare adc3fae P; else prepare e893bd4 P; fi
     prepare "${CANDIDATE:-HEAD}" N
     for code in P N; do
         expected=false
-        if [[ $code == N ]]; then expected=true; fi
+        if [[ $code == N || -n ${PRIORITY:-} ]]; then expected=true; fi
         "$JAVA_HOME/bin/java" -Dexpected="$expected" -cp "$(cat "$root/$code/cp")" \
             com.ggumtak.readeraplus.sync.QueueProbeKt | tee "$root/$code/probe.txt"
     done

@@ -141,6 +141,7 @@ abstract class PerfBase {
                 if (load) {
                     Thread(task).start()
                     waitUntil { task.isDone || dir.listFiles()!!.any { it.name.endsWith(".part") && it.length() > 0 } }
+                    report("$ext.firstWrite", (System.nanoTime() - begin) / 1e6)
                 }
                 var pageBytes = 0L
                 var coverBytes = 0
@@ -184,6 +185,29 @@ abstract class PerfBase {
             timed("manual") { check(Library.books(LibraryQuery(), LibrarySort.MANUAL).first().fileName == files[31].name) }
             timed("cloud") { check(CloudBooks.list(c).count { it.local != null } == 34) }
         }
+
+        // Same abort path on 221 (no per-request cancel) and both PR versions.
+        // Measure after all reader tests so this extra transfer cannot warm them.
+        val dir = com.ggumtak.readeraplus.ui.library.LibraryImport.booksDir(c)
+        fun parts() = dir.listFiles()!!.filter { it.name.endsWith(".part") }
+        fun ids() = Library.books(LibraryQuery(), LibrarySort.RECENT).map { it.id }.sorted()
+        val before = ids()
+        check(parts().isEmpty())
+        val interrupted = FutureTask { runCatching { CloudBooks.fetch(c, entry) }.exceptionOrNull() }
+        Thread(interrupted).start()
+        waitUntil { interrupted.isDone || parts().any { it.length() >= 1048576L } }
+        check(!interrupted.isDone)
+        val cancel = System.nanoTime()
+        CloudBooks.setEnabled(c, false)
+        check(interrupted.get(10, java.util.concurrent.TimeUnit.SECONDS) is IllegalStateException)
+        check(parts().isEmpty())
+        report("cancel", (System.nanoTime() - cancel) / 1e6)
+        check(ids() == before)
+        CloudBooks.setEnabled(c, true)
+        val retry = CloudBooks.fetch(c, entry)
+        check(fixtureHash(File(retry.path)) == entry.item.hash)
+        Library.remove(retry.id, true)
+        check(ids() == before && parts().isEmpty())
     }
 }
 

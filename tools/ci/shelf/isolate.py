@@ -45,7 +45,8 @@ print('\n### 주요 지표 6회 원값\n')
 print('| 항목 | 코드 | 1 | 2 | 3 | 4 | 5 | 6 |')
 print('|---|---|---:|---:|---:|---:|---:|---:|')
 for key, values in rows.items():
-    if key in ('scroll.first','scroll.p50','pdf.open','pdf.idle.turn.p95','manual.first') or key.endswith(('heapMiB','busy.turn.p95')):
+    if key in ('scroll.first', 'scroll.p50', 'pdf.open', 'pdf.idle.turn.p95', 'manual.first', 'cancel') or \
+            key.endswith(('heapMiB', 'busy.turn.p95', 'firstTurn', 'firstWrite', 'yields', 'fetch')):
         for c in 'RPN':
             if c in values:
                 print('|', key, '|', c, '|', ' | '.join(f'{v:.3f}' for v in values[c]), '|')

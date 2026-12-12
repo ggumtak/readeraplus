@@ -10,6 +10,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShelfIOTest {
+    @Test(timeout = 5000) fun stalledPageCannotHoldATransferOrBypassCancellation() {
+        val bytes = ByteArray(3 * 65536) { it.toByte() }
+        val item = ShelfBook(MessageDigest.getInstance("SHA-256").digest(bytes).hex(), "book.pdf", bytes.size.toLong())
+        val part = File.createTempFile("test", ".part")
+        try {
+            PdfPageWork().use {
+                assertThrows(IllegalStateException::class.java) {
+                    bytes.inputStream().receiveVerified(item, part) { part.length() == 0L }
+                }
+                assertEquals(65536L, part.length())
+                bytes.inputStream().receiveVerified(item, part) { true }
+                val priority = PdfPageWork.Yield()
+                var checks = 0
+                assertThrows(IllegalStateException::class.java) {
+                    part.bookHash(active = { ++checks < 2 }, priority = priority)
+                }
+                assertEquals(2, checks)
+                assertEquals(item.hash, part.bookHash(priority = priority))
+            }
+        } finally { part.delete() }
+    }
+
     @Test fun streamChecksFinalByteCountDigestAndCancellationAcrossBlocks() {
         val bytes = ByteArray(131079) { it.toByte() }
         val item = ShelfBook(MessageDigest.getInstance("SHA-256").digest(bytes).hex(), "large.pdf", bytes.size.toLong())
