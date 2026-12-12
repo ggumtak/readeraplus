@@ -45,10 +45,15 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         body.removeAllViews()
         val connected = ReadingSync.user(ctx) != null
         DriveIssue.last(ctx)?.let { issue ->
-            body.addView(ctx.warning(issue.text).apply {
+            val notice = ctx.warning(issue.text).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            body.addView(notice)
+            body.addView(ctx.textButton("연결 안내 닫기") { button ->
+                DriveIssue.remember(ctx, null)
+                body.removeView(notice)
+                body.removeView(button)
             })
-            body.addView(ctx.textButton("연결 안내 닫기") { DriveIssue.remember(ctx, null); render() })
         }
         if (connected) body.section("이어서 읽기")
         else body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))

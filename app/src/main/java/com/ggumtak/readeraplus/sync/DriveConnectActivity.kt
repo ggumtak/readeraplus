@@ -102,7 +102,7 @@ class DriveConnectActivity : Activity() {
         val verifying = attempt.step == Step.VERIFYING
         when {
             task.isCanceled -> fail(if (verifying) DriveIssue.INTERRUPTED else DriveIssue.CONSENT)
-            !task.isSuccessful -> fail(DriveIssue.classify(task.exception, if (verifying) DriveIssue.LOCAL else DriveIssue.GRANT))
+            !task.isSuccessful -> fail(DriveIssue.classify(task.exception, if (verifying) DriveIssue.DRIVE else DriveIssue.GRANT))
             verifying -> { setResult(RESULT_OK); finish() }
             else -> handle(task.result as? AuthorizationResult)
         }
@@ -137,8 +137,12 @@ class DriveConnectActivity : Activity() {
         if (isFinishing) return
         when {
             requestCode == ACCOUNT && attempt.step == Step.ACCOUNT -> {
-                if (resultCode != RESULT_OK) fail(DriveIssue.ACCOUNT)
-                else authorize(data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME))
+                when {
+                    data?.getIntExtra(AccountManager.KEY_ERROR_CODE, 0) == AccountManager.ERROR_CODE_NETWORK_ERROR ->
+                        fail(DriveIssue.NETWORK)
+                    resultCode != RESULT_OK -> fail(DriveIssue.ACCOUNT)
+                    else -> authorize(data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME))
+                }
             }
             requestCode == CONSENT && attempt.step == Step.CONSENT -> {
                 val ok = resultCode == RESULT_OK

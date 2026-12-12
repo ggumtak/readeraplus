@@ -17,7 +17,7 @@ if [[ ! -s "$root/ref" ]]; then
         tools/ci/shelf/setup.sh >> "$root/app/build.gradle.kts"
 fi
 test "$(git rev-parse "${OFFLINE_REF:-HEAD}")" = "$(cat "$root/ref")"
-cp tools/ci/shelf/Offline*.kt "$root/app/src/test/java/$pkg/"
+cp tools/ci/shelf/{Offline*,DriveFlowTest}.kt "$root/app/src/test/java/$pkg/"
 # Reuse only the two synthetic documents. No HTTP service or cloud fixtures.
 sed '/^data = {}/,$d' tools/ci/shelf/fixture.py > "$root/documents.py"
 sed -n '1,/^import java.util.UUID/p; /^private fun pages()/,$p' tools/ci/shelf/RenderTest.kt | \

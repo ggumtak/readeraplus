@@ -56,6 +56,24 @@ class DriveShelfTest {
     private fun file(id: String) = JSONObject().put("id", id).put("createdDate", "2026-01-01T00:00:00Z")
     private val empty = Reply(page())
 
+    @Test fun distinguishDisabledDriveApiFromOtherRefusalsWithoutForwardingResponseText() {
+        val detail = """{"reason":"SERVICE_DISABLED","metadata":{"service":"drive.googleapis.com"}}"""
+        fun issue(body: String): DriveIssue {
+            val reply = Reply(403, body.toByteArray())
+            DriveStub(listOf(reply)).use {
+                val e = assertThrows(SyncHttpError::class.java) { it.shelf.connect() }
+                assertEquals("Sync HTTP 403", e.message)
+                return DriveIssue.classify(e, DriveIssue.DRIVE)
+            }
+        }
+        assertEquals(DriveIssue.DISABLED, issue("""{"error":{"details":[$detail]}}"""))
+        assertEquals(DriveIssue.DISABLED, issue("""{"error":{"errors":[{"reason":"accessNotConfigured"}]}}"""))
+        assertEquals(DriveIssue.FORBIDDEN, issue("""{"error":{"message":"accessNotConfigured"}}"""))
+        assertEquals(DriveIssue.FORBIDDEN, issue("""{"error":{"details":[$detail]}}""".replace("drive.", "other.")))
+        assertEquals(DriveIssue.FORBIDDEN, issue("invalid"))
+        assertEquals(DriveIssue.UNAUTHORIZED, DriveIssue.classify(SyncHttpError(401), DriveIssue.DRIVE))
+    }
+
     @Test fun concurrentFirstMovesSurviveDuplicateDriveObjectsAndStaleTags() {
         val hash = "c".repeat(64)
         val one = ShelfOrder().front(hash, 20)

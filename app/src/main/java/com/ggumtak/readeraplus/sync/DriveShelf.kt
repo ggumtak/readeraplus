@@ -31,8 +31,30 @@ internal class DriveShelf(
         }
     }
 
+    // 403 alone does not establish an API configuration problem. Retain only this diagnostic bit.
+    private fun apiDisabled(c: HttpURLConnection): Boolean = runCatching {
+        val bytes = ByteArray(8192)
+        var n = 0
+        (c.errorStream ?: return false).use { stream ->
+            while (n < bytes.size) {
+                val count = stream.read(bytes, n, bytes.size - n)
+                if (count <= 0) break
+                n += count
+            }
+        }
+        if (n == bytes.size) return false
+        val failure = JSONObject(String(bytes, 0, n, Charsets.UTF_8)).getJSONObject("error")
+        val details = failure.optJSONArray("details")
+        (0 until (details?.length() ?: 0)).any { i ->
+            val info = details?.optJSONObject(i)
+            info?.optString("reason") == "SERVICE_DISABLED" &&
+                info.optJSONObject("metadata")?.optString("service") == "drive.googleapis.com"
+        } || failure.optJSONArray("errors")?.optJSONObject(0)?.optString("reason") == "accessNotConfigured"
+    }.getOrDefault(false)
+
     private fun json(c: HttpURLConnection): JSONObject {
-        if (c.responseCode !in 200..299) throw SyncHttpError(c.responseCode)
+        val code = c.responseCode
+        if (code !in 200..299) throw SyncHttpError(code, code == 403 && apiDisabled(c))
         val text = java.io.ByteArrayOutputStream()
         c.inputStream.use { input ->
             val buf = ByteArray(8192)
