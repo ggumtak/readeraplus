@@ -265,6 +265,8 @@ class OfflineRestartTest : OfflineFlow() {
         verifyTablet()
         val library = Robolectric.buildActivity(LibraryActivity::class.java).setup().get()
         library.label(pdfTitle)
+        // The existing scan panel stays visible without a grant. Opening restored books must still work.
+        check(library.visibleText().contains("오프라인 이전으로 가져온 책은 바로 읽을 수 있습니다."))
         library.shot("library")
         fun launch(title: String, type: Class<out Activity>): Intent {
             library.tap(title)
