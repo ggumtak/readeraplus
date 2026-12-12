@@ -53,20 +53,33 @@ internal object ReadingSync {
 
     /** Called from an IO dispatcher. Existing credentials and pending edits survive a failed sign-in. */
     fun connect(c: Context, account: SyncAccount, register: Boolean) = serial {
-        when {
-            account.drive -> DriveShelf({ DriveAuthorization.token(c, account.user) }).connect()
-            account.dav -> DavShelf(account).connect()
-            else -> SyncApi(account).login(register)
+        require(!account.drive)
+        if (account.dav) DavShelf(account).connect() else SyncApi(account).login(register)
+        AccountVault.read(c) // Never replace an unreadable session.
+        saveConnection(c, account)
+    }
+
+    /** Verify the foreground grant off the position queue, then serialize only the session change. */
+    fun connectDrive(c: Context, user: String, grant: String, active: () -> Boolean) {
+        check(active())
+        DriveShelf({ grant }, active).connect()
+        serial {
+            check(active())
+            val existing = AccountVault.read(c)
+            if (existing != null || owner(c) != null) {
+                check(existing?.drive == true && existing.user == user && owner(c) == existing.device)
+                message(c, "Google Drive에 다시 연결했습니다.")
+            } else {
+                check(active())
+                check(saveConnection(c, SyncAccount("https://www.googleapis.com", user, "", UUID.randomUUID().toString(), drive = true)))
+            }
         }
-        val existing = AccountVault.read(c)
-        if (account.drive && existing?.drive == true && existing.user == account.user &&
-            prefs(c).getString("account", null) == existing.device) {
-            message(c, "Google Drive에 다시 연결했습니다.")
-            return@serial true
-        }
+    }
+
+    private fun saveConnection(c: Context, account: SyncAccount): Boolean {
         AccountVault.save(c, account)
         invalidate()
-        resetAccount(c).putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
+        return resetAccount(c).putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
             .putString("status", "연결됐습니다. 두 기기에서 같은 책 파일을 여세요.").commit()
     }
 

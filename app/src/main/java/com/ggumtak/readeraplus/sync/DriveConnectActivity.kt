@@ -4,91 +4,163 @@ import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
+import android.widget.TextView
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
-import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 
-/** Account selection and Google's consent screen belong to this activity, never to background sync. */
+/** One foreground request. A rotation keeps the task, never a second chooser or permission prompt. */
 class DriveConnectActivity : Activity() {
-    private var email: String? = null
-    private var waitingConsent = false
+    private enum class Step { ACCOUNT, AUTHORIZING, CONSENT, VERIFYING }
+
+    private class Attempt(val owner: String?) {
+        var step = Step.ACCOUNT
+        var user: String? = null
+        var task: Task<*>? = null
+        var resumed: (() -> Unit)? = null
+        @Volatile var cancelled = false
+
+        fun await(next: Step, work: Task<*>) {
+            step = next
+            task = work
+            work.addOnCompleteListener { resumed?.invoke() }
+        }
+    }
+
+    private lateinit var attempt: Attempt
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        email = state?.getString("account") ?: intent.getStringExtra("reauthorize")
-        waitingConsent = state?.getBoolean("consent") == true
-        if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) != ConnectionResult.SUCCESS) {
-            fail("Google Play 서비스를 설치하거나 업데이트한 뒤 다시 시도하세요.")
+        val retained = lastNonConfigurationInstance as? Attempt
+        attempt = retained ?: Attempt(ReadingSync.owner(this))
+        setContentView(TextView(this).apply {
+            gravity = Gravity.CENTER
+            text = "Google Drive 연결을 확인하고 있습니다…"
+        })
+        if (retained != null) return
+        if (state != null) {
+            // After process loss only a still-open chooser can safely supply the missing account.
+            if (!state.getBoolean("choosing") || attempt.owner != null) fail(DriveIssue.INTERRUPTED)
             return
         }
-        if (email != null && !waitingConsent) authorize()
-        else if (state == null && email == null) {
-            try {
+        try {
+            if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) != ConnectionResult.SUCCESS) {
+                fail(DriveIssue.PLAY)
+            } else if (intent.getBooleanExtra("reauthorize", false)) {
+                if (!CloudBooks.usesDrive(this)) fail(DriveIssue.INTERRUPTED) else authorize(ReadingSync.user(this))
+            } else if (attempt.owner != null) {
+                fail(DriveIssue.INTERRUPTED)
+            } else {
                 val chooser = AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"), null, null, null, null)
                 startActivityForResult(chooser, ACCOUNT)
-            } catch (_: Exception) { fail("이 기기에서 Google 계정 선택 화면을 열 수 없습니다.") }
-        }
+            }
+        } catch (_: Exception) { fail(DriveIssue.CHOOSER) }
     }
+
+    override fun onRetainNonConfigurationInstance(): Any = attempt
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putString("account", email)
-        out.putBoolean("consent", waitingConsent)
+        out.putBoolean("choosing", attempt.step == Step.ACCOUNT)
     }
 
-    private fun authorize() {
-        val user = email ?: return
-        Identity.getAuthorizationClient(this).authorize(DriveAuthorization.request(user))
-            .addOnSuccessListener { result ->
-                if (!isFinishing && !isDestroyed) handle(result)
-            }.addOnFailureListener { e -> if (!isFinishing && !isDestroyed) authError(e) }
+    override fun onResume() {
+        super.onResume()
+        attempt.resumed = ::consume
+        consume()
     }
 
-    private fun handle(result: AuthorizationResult) {
+    override fun onPause() {
+        attempt.resumed = null
+        super.onPause()
+    }
+
+    override fun finish() {
+        if (::attempt.isInitialized) attempt.cancelled = true
+        super.finish()
+    }
+
+    private fun authorize(user: String?) {
+        if (user.isNullOrBlank()) return fail(DriveIssue.EMPTY)
+        attempt.user = user
+        try {
+            val client = Identity.getAuthorizationClient(this)
+            attempt.await(Step.AUTHORIZING, client.authorize(DriveAuthorization.request(user)))
+        } catch (e: Exception) { fail(DriveIssue.classify(e, DriveIssue.GRANT)) }
+    }
+
+    private fun consume() {
+        val task = attempt.task ?: return
+        if (!task.isComplete || isFinishing || isDestroyed) return
+        attempt.task = null
+        val verifying = attempt.step == Step.VERIFYING
+        when {
+            task.isCanceled -> fail(if (verifying) DriveIssue.INTERRUPTED else DriveIssue.CONSENT)
+            !task.isSuccessful -> fail(DriveIssue.classify(task.exception, if (verifying) DriveIssue.LOCAL else DriveIssue.GRANT))
+            verifying -> { setResult(RESULT_OK); finish() }
+            else -> handle(task.result as? AuthorizationResult)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handle(result: AuthorizationResult?) {
+        if (result == null) return fail(DriveIssue.GRANT)
         if (result.hasResolution()) {
+            if (attempt.step == Step.CONSENT) return fail(DriveIssue.CONSENT)
             try {
-                val pending = checkNotNull(result.pendingIntent)
-                waitingConsent = true
+                val pending = result.pendingIntent ?: return fail(DriveIssue.RESOLUTION)
+                attempt.step = Step.CONSENT
                 startIntentSenderForResult(pending.intentSender, CONSENT, null, 0, 0, 0)
-            } catch (_: Exception) { fail("Google Drive 권한 화면을 열 수 없습니다.") }
+            } catch (_: Exception) { fail(DriveIssue.RESOLUTION) }
             return
         }
-        if (result.accessToken.isNullOrBlank()) { fail("Google Drive 파일 접근 권한이 필요합니다."); return }
-        setResult(RESULT_OK, Intent().putExtra("account", email))
-        finish()
+        if (DriveAuthorization.SCOPE !in result.grantedScopes) return fail(DriveIssue.SCOPE)
+        val grant = result.accessToken?.takeIf { it.isNotBlank() } ?: return fail(DriveIssue.GRANT)
+        val app = applicationContext
+        val flow = attempt
+        val user = flow.user ?: return fail(DriveIssue.EMPTY)
+        // Use this grant once for the foreground folder check. No token in an Intent, Bundle or vault.
+        flow.await(Step.VERIFYING, Tasks.call(Dispatchers.IO.asExecutor()) {
+            ReadingSync.connectDrive(app, user, grant) { !flow.cancelled && flow.owner == ReadingSync.owner(app) }
+        })
     }
 
     @Deprecated("Activity result callback for native settings")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) { finish(); return }
-        when (requestCode) {
-            ACCOUNT -> {
-                email = data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-                if (email.isNullOrBlank()) finish() else authorize()
+        if (isFinishing) return
+        when {
+            requestCode == ACCOUNT && attempt.step == Step.ACCOUNT -> {
+                if (resultCode != RESULT_OK) fail(DriveIssue.ACCOUNT)
+                else authorize(data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME))
             }
-            CONSENT -> {
-                waitingConsent = false
-                try { handle(Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)) }
-                catch (e: Exception) { authError(e) }
+            requestCode == CONSENT && attempt.step == Step.CONSENT -> {
+                val ok = resultCode == RESULT_OK
+                val fallback = if (ok) DriveIssue.GRANT else DriveIssue.CONSENT
+                if (data == null) return fail(fallback)
+                try {
+                    // A canceled result can carry an ApiException. Never accept a grant on cancellation.
+                    val result = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
+                    if (ok) handle(result) else fail(DriveIssue.CONSENT)
+                } catch (e: Exception) { fail(DriveIssue.classify(e, fallback)) }
             }
         }
     }
 
-    private fun authError(e: Exception) {
-        fail(if ((e as? ApiException)?.statusCode == 10) "Google Cloud에서 이 앱의 Android OAuth 등록을 확인해야 합니다."
-            else "Google Drive 연결을 승인하지 못했습니다. 계정과 네트워크를 확인하세요.")
-    }
-
-    private fun fail(message: String) {
-        setResult(RESULT_CANCELED, Intent().putExtra("error", message))
+    private fun fail(issue: DriveIssue) {
+        setResult(RESULT_CANCELED, Intent().putExtra(ISSUE, issue.name))
         finish()
     }
 
-    private companion object {
-        const val ACCOUNT = 1
-        const val CONSENT = 2
+    internal companion object {
+        const val ISSUE = "driveIssue"
+        private const val ACCOUNT = 1
+        private const val CONSENT = 2
     }
 }
