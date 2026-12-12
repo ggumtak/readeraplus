@@ -61,7 +61,7 @@ internal data class SyncRecord(val id: String, val point: SyncPoint) {
     }
 }
 
-internal class SyncHttpError(val status: Int) : IOException("Sync HTTP $status")
+internal class SyncHttpError(val status: Int, val driveApiDisabled: Boolean = false) : IOException("Sync HTTP $status")
 
 /** Credentials stay on the configured HTTPS origin, including when a server returns a redirect. */
 internal class SyncApi(private val account: SyncAccount) {

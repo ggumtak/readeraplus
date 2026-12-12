@@ -53,20 +53,38 @@ internal object ReadingSync {
 
     /** Called from an IO dispatcher. Existing credentials and pending edits survive a failed sign-in. */
     fun connect(c: Context, account: SyncAccount, register: Boolean) = serial {
-        when {
-            account.drive -> DriveShelf({ DriveAuthorization.token(c, account.user) }).connect()
-            account.dav -> DavShelf(account).connect()
-            else -> SyncApi(account).login(register)
+        require(!account.drive)
+        if (account.dav) DavShelf(account).connect() else SyncApi(account).login(register)
+        AccountVault.read(c) // Never replace an unreadable session.
+        saveConnection(c, account)
+    }
+
+    /** Verify the foreground grant off the position queue, then serialize only the session change. */
+    fun connectDrive(c: Context, user: String, grant: String, active: () -> Boolean) {
+        check(active())
+        DriveShelf({ grant }, active).connect()
+        serial {
+            check(active())
+            val existing = AccountVault.read(c)
+            if (owner(c) != null) {
+                check(existing?.drive == true && existing.user == user && owner(c) == existing.device)
+                message(c, "Google Drive에 다시 연결했습니다.")
+            } else {
+                // A process can die after the atomic vault write and before the first prefs commit.
+                // Only repair the same verified identity, never adopt another account's pending work.
+                check(existing == null || (existing.drive && existing.user == user))
+                check(prefs(c).all.keys.all { it == GUEST || it == "orderPending" || it == "driveIssue" || it == "status" })
+                check(active())
+                val next = existing ?: SyncAccount("https://www.googleapis.com", user, "", UUID.randomUUID().toString(), drive = true)
+                check(saveConnection(c, next, writeVault = existing == null))
+            }
         }
-        val existing = AccountVault.read(c)
-        if (account.drive && existing?.drive == true && existing.user == account.user &&
-            prefs(c).getString("account", null) == existing.device) {
-            message(c, "Google Drive에 다시 연결했습니다.")
-            return@serial true
-        }
-        AccountVault.save(c, account)
+    }
+
+    private fun saveConnection(c: Context, account: SyncAccount, writeVault: Boolean = true): Boolean {
+        if (writeVault) AccountVault.save(c, account)
         invalidate()
-        resetAccount(c).putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
+        return resetAccount(c).putString("user", account.user).putString("account", account.device).putBoolean("dav", account.dav).putBoolean("drive", account.drive)
             .putString("status", "연결됐습니다. 두 기기에서 같은 책 파일을 여세요.").commit()
     }
 

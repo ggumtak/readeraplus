@@ -3,7 +3,7 @@ package com.ggumtak.readeraplus.ui.settings
 import android.app.Activity
 import android.content.Intent
 import com.ggumtak.readeraplus.sync.DriveConnectActivity
-import java.util.UUID
+import com.ggumtak.readeraplus.sync.DriveIssue
 import android.text.InputType
 import android.view.View
 import android.widget.EditText
@@ -34,6 +34,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private var shelf: List<CloudBooks.Entry>? = null
     private var transferJob: Job? = null
     private lateinit var cancel: TextView
+    private var revealedAccount: TextView? = null
 
     override fun build(): View {
         body = ctx.pageBody()
@@ -42,11 +43,28 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     }
 
     private fun render() {
+        hideAccount()
         body.removeAllViews()
-        val connected = ReadingSync.user(ctx) != null
+        val user = ReadingSync.user(ctx)
+        val connected = user != null
+        val issue = DriveIssue.last(ctx)
+        if (issue != null) {
+            val notice = ctx.warning(issue.text).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            body.addView(notice)
+            body.addView(ctx.textButton("연결 안내 닫기") { button ->
+                DriveIssue.remember(ctx, null)
+                body.removeView(notice)
+                body.removeView(button)
+                if (connected && !busy) render()
+            })
+        }
         if (connected) body.section("이어서 읽기")
         else body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))
-        status = ctx.note(ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }).also(body::addView)
+        val message = if (issue != null && connected) "기존 연결 정보와 전송 대기 기록을 유지했습니다."
+            else ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }
+        status = ctx.note(message).also(body::addView)
         cancel = ctx.textButton("취소") {
             transferJob?.cancel()
             transferJob = null
@@ -54,7 +72,6 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
             cancel.visibility = View.GONE
             status.text = "취소했습니다. 책을 다시 선택할 수 있습니다."
         }.apply { visibility = View.GONE }.also(body::addView)
-        val user = ReadingSync.user(ctx)
         if (user != null) {
             if (CloudBooks.supportsFiles(ctx)) {
                 if (CloudBooks.enabled(ctx)) bookList()
@@ -74,11 +91,11 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
                     }
                 })
             }
-            body.addView(ctx.note("연결 계정 · $user"))
             if (CloudBooks.usesDrive(ctx)) {
                 body.addView(ctx.note("Google Drive · PureReader 폴더"))
-                body.addView(ctx.textButton("Google 권한 다시 연결") { chooseDrive(user) })
-            }
+                if (issue == null) ReadingSync.owner(ctx)?.let { body.addView(accountButton(it)) }
+                body.addView(ctx.textButton("Google 권한 다시 연결") { chooseDrive(true) })
+            } else body.addView(ctx.note("연결 계정 · $user"))
             body.addView(ctx.textButton("위치와 순서 다시 동기화") { runTask { ReadingSync.retry(ctx); ReadingSync.refreshOrder(ctx) } })
             body.addView(ctx.textButton("이 기기 로그아웃") {
                 activity.confirm("이 기기에서 로그아웃할까요?", "아직 보내지 않은 동기화 기록은 지워집니다. 기기에서 읽던 위치는 보관합니다.") {
@@ -89,7 +106,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         }
         body.section("Google Drive")
         body.addView(ctx.note("두 기기에서 같은 Google 계정을 선택하세요. PureReader 폴더에 읽던 위치를 보관하고, 책 파일 전송은 연결 후 켤 수 있습니다."))
-        body.addView(ctx.textButton("Google Drive 연결") { chooseDrive(null) })
+        body.addView(ctx.textButton("Google Drive 연결") { chooseDrive(false) })
         body.addView(ctx.textButton(if (showOther) "다른 연결 방식 접기" else "WebDAV · KOReader 연결") {
             if (!busy) { showOther = !showOther; render() }
         })
@@ -111,23 +128,54 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         else body.addView(ctx.buttonBar(ctx.textButton("로그인") { connect(false) }, ctx.textButton("새 계정 만들기") { connect(true) }))
     }
 
-    private fun chooseDrive(existingUser: String?) {
+    // Reveal only on this page, for the same saved session. Never restore the expanded text.
+    private fun accountButton(owner: String) = ctx.textButton(SHOW_ACCOUNT) { button ->
+        if (revealedAccount != null) return@textButton hideAccount()
+        if (busy || owner != ReadingSync.owner(ctx) || !CloudBooks.usesDrive(ctx) || DriveIssue.last(ctx) != null) return@textButton
+        val name = ReadingSync.user(ctx) ?: return@textButton
+        revealedAccount = (button as TextView).apply { text = "연결 계정 · $name\n계정 숨기기" }
+    }.apply {
+        isSaveEnabled = false
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+
+    private fun hideAccount() {
+        revealedAccount?.text = SHOW_ACCOUNT
+        revealedAccount = null
+    }
+
+    override fun onPause() = hideAccount()
+    override fun onHidden() = hideAccount()
+
+    private fun chooseDrive(reauthorize: Boolean) {
         if (busy) return
-        activity.startActivityForResult(Intent(activity, DriveConnectActivity::class.java)
-            .putExtra("reauthorize", existingUser), DRIVE_REQUEST)
+        hideAccount()
+        busy = true
+        try {
+            activity.startActivityForResult(Intent(activity, DriveConnectActivity::class.java)
+                .putExtra("reauthorize", reauthorize), DRIVE_REQUEST)
+        } catch (_: Exception) { driveResult(DriveIssue.CHOOSER) }
+    }
+
+    private fun driveResult(issue: DriveIssue?) {
+        busy = false
+        DriveIssue.remember(ctx, issue)
+        render()
+        (view as? android.widget.ScrollView)?.scrollTo(0, 0)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != DRIVE_REQUEST) return false
-        val name = data?.getStringExtra("account")
-        if (resultCode == Activity.RESULT_OK && !name.isNullOrBlank()) {
-            val account = SyncAccount("https://www.googleapis.com", name, "", UUID.randomUUID().toString(), drive = true)
-            runTask { ReadingSync.connect(ctx, account, false) }
-        } else data?.getStringExtra("error")?.let { status.text = it }
+        val code = data?.getStringExtra(DriveConnectActivity.ISSUE)
+        val connected = resultCode == Activity.RESULT_OK && CloudBooks.usesDrive(ctx) && !ReadingSync.user(ctx).isNullOrBlank()
+        driveResult(if (connected) null else DriveIssue.entries.find { it.name == code } ?: DriveIssue.INTERRUPTED)
         return true
     }
 
-    private companion object { const val DRIVE_REQUEST = 5701 }
+    private companion object {
+        const val DRIVE_REQUEST = 5701
+        const val SHOW_ACCOUNT = "연결된 Google 계정 확인"
+    }
 
     private fun fileControls() {
         val enabled = CloudBooks.enabled(ctx)
@@ -175,6 +223,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
 
     private fun <T> transfer(message: String, work: (() -> Boolean) -> T, done: (T) -> Unit) {
         if (busy) return
+        hideAccount()
         busy = true
         status.text = message
         cancel.visibility = View.VISIBLE
@@ -214,6 +263,7 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
 
     private fun runTask(action: () -> Unit) {
         if (busy) return
+        hideAccount()
         busy = true
         status.text = "연결 중…"
         activity.scope.launch {
@@ -232,5 +282,5 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         }
     }
 
-    override fun onDestroy() { gone = true; transferJob?.cancel() }
+    override fun onDestroy() { hideAccount(); gone = true; transferJob?.cancel() }
 }
