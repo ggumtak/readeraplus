@@ -446,7 +446,7 @@ object Backup {
                         val existing = queryList(BackupSql.SELECT_LOOKUP_KEYS_OF_BOOK, args(id)) { c ->
                             BackupMerge.lookupKey(c.getString(0) ?: "", c.getInt(1), c.getInt(2), c.getLong(3))
                         }
-                        BackupMerge.lookups(existing, b.lookups, LookupWords::key)
+                        BackupMerge.lookups(existing.toHashSet(), b.lookups, LookupWords::key)
                     }
                     for ((l, key) in additions) {
                         insertRow(
