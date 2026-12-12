@@ -127,15 +127,21 @@ class RenderTest {
                 check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
             }.getOrThrow()
         }
+        // The launcher may have already requested storage permission.
+        val beforeClick = Shadows.shadowOf(s).peekNextStartedActivity()
         try {
             waitFor { started.count == 0L }
             check((pdfRow.parent.parent as View).performClick())
             val cancel = label(s, "취소")
             check(cancel.isShown && cancel.performClick())
             label(s, "취소했습니다")
-            check(parts().isEmpty() && Shadows.shadowOf(s).nextStartedActivity == null)
+            check(parts().isEmpty()) { "leftover parts: ${parts()}" }
+            check(Shadows.shadowOf(s).peekNextStartedActivity() == beforeClick) { "unexpected launch" }
         } finally { release.countDown() }
-        waitFor { held.isCompleted }
+        val drained = s.scope.launch { ShelfIO.read { Unit }.getOrThrow() }
+        waitFor { held.isCompleted && drained.isCompleted }
+        check(parts().isEmpty() && Shadows.shadowOf(s).peekNextStartedActivity() == beforeClick)
+        assertEquals(listOf(local.id), Library.books(LibraryQuery(), LibrarySort.RECENT).map { it.id })
         (pdfRow.parent.parent as View).performClick()
         var pdfLaunch: android.content.Intent? = null
         waitFor {
