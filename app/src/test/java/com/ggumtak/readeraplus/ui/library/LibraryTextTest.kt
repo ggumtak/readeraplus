@@ -508,7 +508,7 @@ class LibraryTextTest {
         // Stored by name: the names never change.
         assertEquals(listOf("LIST", "COMPACT", "GRID", "COVERS"), LibraryListMode.entries.map { it.name })
         assertEquals(
-            listOf("최근 읽은 순", "제목순", "작가순", "최근 추가순", "파일 크기순", "진행률순"),
+            listOf("최근 읽은 순", "제목순", "작가순", "최근 추가순", "파일 크기순", "진행률순", "내 순서"),
             LibrarySort.entries.map { it.label },
         )
     }

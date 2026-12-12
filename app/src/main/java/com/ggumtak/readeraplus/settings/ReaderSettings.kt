@@ -328,6 +328,7 @@ enum class LibrarySort(val label: String) {
     ADDED("최근 추가순"),
     SIZE("파일 크기순"),
     PROGRESS("진행률순"),
+    MANUAL("내 순서"),
 }
 
 /** Library views, in the order the toolbar toggle cycles through them (stored by name: the names never change). */

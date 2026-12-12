@@ -5,6 +5,7 @@ import java.io.File
 
 internal interface FileShelf {
     fun list(): List<ShelfBook>
+    fun syncOrder(local: ShelfOrder): ShelfOrder
     fun upload(book: ShelfBook, input: File)
     fun download(book: ShelfBook, target: File)
     fun readProgress(doc: String): Pair<SyncRecord?, String?>

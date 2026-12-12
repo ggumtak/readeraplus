@@ -10,7 +10,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ggumtak.readeraplus.sync.CloudBooks
-import com.ggumtak.readeraplus.sync.ShelfBook
+import java.util.concurrent.atomic.AtomicBoolean
 import com.ggumtak.readeraplus.reader.ReaderActivity
 import com.ggumtak.readeraplus.ui.kit.row
 import com.ggumtak.readeraplus.sync.DEFAULT_SERVER
@@ -30,7 +30,9 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private var gone = false
     private var showOther = false
     private var dav = true
-    private var shelf: List<ShelfBook>? = null
+    private var shelf: List<CloudBooks.Entry>? = null
+    private var transfer: AtomicBoolean? = null
+    private lateinit var cancel: TextView
 
     override fun build(): View {
         body = ctx.pageBody()
@@ -40,17 +42,40 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
 
     private fun render() {
         body.removeAllViews()
-        body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))
-        status = ctx.note(ReadingSync.status(ctx)).also(body::addView)
+        val connected = ReadingSync.user(ctx) != null
+        if (connected) body.section("이어서 읽기")
+        else body.addView(ctx.note("두 기기를 같은 계정에 연결하면 책을 열 때 읽던 위치를 가져옵니다."))
+        status = ctx.note(ReadingSync.status(ctx).ifBlank { if (CloudBooks.enabled(ctx)) "목록에서 책을 선택하면 마지막 위치에서 열립니다." else "" }).also(body::addView)
+        cancel = ctx.textButton("취소") {
+            transfer?.set(false)
+            status.text = "취소하는 중…"
+        }.apply { visibility = View.GONE }.also(body::addView)
         val user = ReadingSync.user(ctx)
         if (user != null) {
-            body.addView(ctx.infoRow("연결된 계정", user))
+            if (CloudBooks.supportsFiles(ctx)) {
+                if (CloudBooks.enabled(ctx)) bookList()
+                else body.addView(ctx.note("위치만 동기화 중입니다. 이 기기에 책이 없다면 아래에서 책 파일 동기화를 켜세요."))
+                body.section("동기화 설정")
+                fileControls()
+                body.addView(ctx.note(if (ReadingSync.orderPending(ctx)) "내 순서 전송 대기 중 · 아래에서 다시 시도하세요."
+                    else "책 메뉴에서 맨 앞으로 옮긴 순서가 공유됩니다. 서재 정렬에서 ‘내 순서’를 선택하세요."))
+            } else body.addView(ctx.note("KOReader는 위치만 동기화합니다. 같은 책 파일을 이 기기에서 여세요."))
+            for ((doc, record) in ReadingSync.conflicts(ctx)) {
+                val hash = doc.removePrefix("pr1_")
+                val name = shelf?.find { it.item.hash == hash }?.item?.name ?: hash.take(10)
+                val label = "$name · ${(record.point.fraction * 100).toInt()}%"
+                body.addView(ctx.textButton("충돌한 기기 위치 복원 · $label") {
+                    activity.confirm("기기 위치를 사용할까요?", "$label 위치로 서버 기록을 변경합니다.") {
+                        runTask { ReadingSync.restore(ctx, doc, record) }
+                    }
+                })
+            }
+            body.addView(ctx.note("연결 계정 · $user"))
             if (CloudBooks.usesDrive(ctx)) {
                 body.addView(ctx.note("Google Drive · PureReader 폴더"))
                 body.addView(ctx.textButton("Google 권한 다시 연결") { chooseDrive(user) })
             }
-            if (CloudBooks.supportsFiles(ctx)) fileControls()
-            body.addView(ctx.textButton("연결 확인 · 대기 중인 위치 보내기") { runTask { ReadingSync.retry(ctx) } })
+            body.addView(ctx.textButton("위치와 순서 다시 동기화") { runTask { ReadingSync.retry(ctx); ReadingSync.refreshOrder(ctx) } })
             body.addView(ctx.textButton("이 기기 로그아웃") {
                 activity.confirm("이 기기에서 로그아웃할까요?", "아직 보내지 않은 동기화 기록은 지워집니다. 기기에서 읽던 위치는 보관합니다.") {
                     runTask { ReadingSync.disconnect(ctx) }; shelf = null
@@ -101,7 +126,6 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
     private companion object { const val DRIVE_REQUEST = 5701 }
 
     private fun fileControls() {
-        body.section("책 파일")
         val enabled = CloudBooks.enabled(ctx)
         body.addView(ctx.row(if (enabled) "책 파일 동기화 켜짐" else "책 파일 동기화 켜기",
             if (enabled) "누르면 이 기기의 자동 업로드를 끕니다" else "읽는 TXT · EPUB · PDF를 내 저장소에 보관") {
@@ -112,39 +136,62 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
             }
         })
         if (!enabled) return
-        body.addView(ctx.note(CloudBooks.status(ctx).ifEmpty { "원본이 있는 기기에서 책을 한 번 열어 주세요." }))
-        body.addView(ctx.textButton("동기화한 책 목록 불러오기") {
-            loadShelf()
+        body.addView(ctx.textButton("다시 업로드 준비") {
+            if (!busy) { CloudBooks.retryUploads(ctx); render() }
         })
-        shelf?.let { books ->
-            if (books.isEmpty()) body.addView(ctx.note("아직 올라온 책이 없습니다."))
-            books.sortedBy { it.name }.forEach { item ->
-                body.addView(ctx.row(item.name, "이 기기에서 열기 · " + SettingsFormat.bytes(item.size)) {
-                    if (busy) return@row
-                    busy = true
-                    status.text = "책을 준비하는 중…"
-                    activity.scope.launch {
-                        val result = withContext(Dispatchers.IO) { runCatching { CloudBooks.fetch(ctx, item) } }
-                        busy = false
-                        if (!gone && activity.isResumedNow) result.onSuccess { book ->
-                            status.text = ""
-                            ReaderActivity.open(activity, book)
-                        }.onFailure { status.text = "책을 받지 못했습니다. 저장 공간과 네트워크를 확인하세요." }
-                    }
-                })
-            }
-        }
+        body.addView(ctx.note(CloudBooks.status(ctx).ifEmpty { "원본이 있는 기기에서 책을 한 번 열어 주세요." }))
     }
 
-    private fun loadShelf() {
+    private fun bookList() {
+        body.addView(ctx.textButton(if (shelf == null) "동기화한 책 불러오기" else "목록 새로고침") {
+            transfer("내 서재와 대조 중…", { active ->
+                runCatching { ReadingSync.refreshOrder(ctx) }
+                CloudBooks.list(ctx, active)
+            }) { shelf = it; render() }
+        })
+        val books = shelf ?: return
+        if (books.isEmpty()) body.addView(ctx.note("저장소에 책 파일이 없습니다."))
+        val counts = books.groupingBy { it.item.name }.eachCount()
+        for (entry in books) {
+            val item = entry.item
+            val local = entry.local
+            val action = if (local == null) "받고 이어 읽기 · ${SettingsFormat.bytes(item.size)}"
+                else "이 기기에 있음 · 이어 읽기"
+            val title = if (counts.getValue(item.name) > 1) "${item.name} · ${item.hash.take(8)}" else item.name
+            body.addView(ctx.row(title, action) {
+                transfer(if (local == null) "받는 중 · 완료 후 원본과 대조합니다" else "파일 확인 중…",
+                    { active -> CloudBooks.fetch(ctx, entry, active) }) { book ->
+                    status.text = "파일 확인 완료"
+                    if (activity.isResumedNow) ReaderActivity.open(activity, book)
+                }
+            })
+        }
+        body.addView(ctx.note("찾는 책이 없나요? 위치만 저장됐을 수 있습니다. 원본 기기에서 같은 계정으로 파일 동기화를 켜고 책을 연 뒤 새로고침하세요."))
+    }
+
+    private fun <T> transfer(message: String, work: (() -> Boolean) -> T, done: (T) -> Unit) {
         if (busy) return
         busy = true
-        status.text = "책 목록을 불러오는 중…"
+        val token = AtomicBoolean(true)
+        transfer = token
+        status.text = message
+        cancel.visibility = View.VISIBLE
+        status.post { status.requestRectangleOnScreen(android.graphics.Rect(0, 0, status.width, status.height + cancel.height), true) }
         activity.scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { CloudBooks.list(ctx) } }
+            val result = withContext(Dispatchers.IO) { runCatching { work(token::get) } }
             busy = false
-            if (!gone) result.onSuccess { shelf = it; render() }
-                .onFailure { status.text = "책 목록을 불러오지 못했습니다. 연결을 확인하세요." }
+            transfer = null
+            if (gone) return@launch
+            cancel.visibility = View.GONE
+            if (!token.get()) status.text = "취소했습니다. 책을 다시 선택할 수 있습니다."
+            else result.onSuccess(done).onFailure {
+                status.text = when {
+                    it is NoSuchElementException || (it as? SyncHttpError)?.status == 404 ->
+                        "저장소에서 파일을 찾지 못했습니다. 원본 기기에서 ‘다시 업로드 준비’를 누르고 책을 다시 여세요."
+                    it is IllegalArgumentException -> "원본과 일치하지 않습니다. 원본 기기에서 파일을 확인한 뒤 다시 시도하세요."
+                    else -> "연결과 저장 공간을 확인하고 다시 시도하세요."
+                }
+            }
         }
     }
 
@@ -178,5 +225,5 @@ internal class ProgressSyncPage(a: SettingsActivity) : SettingsPage(a, SettingsA
         }
     }
 
-    override fun onDestroy() { gone = true }
+    override fun onDestroy() { gone = true; transfer?.set(false) }
 }

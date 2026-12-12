@@ -56,6 +56,23 @@ class DriveShelfTest {
     private fun file(id: String) = JSONObject().put("id", id).put("createdDate", "2026-01-01T00:00:00Z")
     private val empty = Reply(page())
 
+    @Test fun concurrentFirstMovesSurviveDuplicateDriveObjectsAndStaleTags() {
+        val hash = "c".repeat(64)
+        val one = ShelfOrder().front(hash, 20)
+        val two = one.front(hash, 20)
+        val three = two.front(hash, 20)
+        fun row(id: String, order: ShelfOrder) = file(id).put("etag", "\"$id\"")
+            .put("properties", JSONArray().put(JSONObject().put("key", "prKey").put("value", hash)))
+            .put("description", order.encode())
+        val duplicates = Reply(page(row("a", two), row("b", one)))
+        DriveStub(listOf(duplicates, duplicates, Reply(412, byteArrayOf()), Reply(page(row("c", three))))).use {
+            assertEquals(two, it.shelf.syncOrder(one))
+            assertEquals(three, it.shelf.syncOrder(three))
+            assertTrue(it.requests[2].contains("If-Match:", ignoreCase = true))
+            assertFalse(it.requests.any { request -> request.contains("uploadType") })
+        }
+    }
+
     @Test fun discoversBooksAcrossPagesAndVerifiesDownloadedContent() {
         val bytes = "다음 폰에서 이어 읽기".toByteArray()
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).hex()

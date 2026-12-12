@@ -51,7 +51,7 @@ internal class DriveShelf(
         JSONObject().put("key", key).put("value", value).put("visibility", "PRIVATE")
 
     private fun search(kind: String, key: String? = null): List<JSONObject> {
-        require(kind in setOf("root", "places", "book", "position"))
+        require(kind in setOf("root", "places", "book", "position", "order1"))
         require(key == null || key.matches(Regex("[A-Za-z0-9_]+")))
         fun has(k: String, v: String) = "properties has { key='$k' and value='$v' and visibility='PRIVATE' }"
         var query = "trashed = false and 'me' in owners and " + has("pureReader", kind)
@@ -177,6 +177,37 @@ internal class DriveShelf(
             }
             require(total == book.size && digest.digest().hex() == book.hash)
         } finally { c.disconnect() }
+    }
+
+    // Drive permits concurrent creates. Merge every duplicate and conditionally update only
+    // the canonical row for each hash. A retry after a lost response is a no-op.
+    override fun syncOrder(local: ShelfOrder): ShelfOrder {
+        repeat(4) {
+            val rows = search("order1")
+            val existing = rows.associateBy { key(it) }
+            var remote = ShelfOrder()
+            for (row in rows) {
+                val order = ShelfOrder.decode(row.getString("description"))
+                require(order.moves.keys.single() == key(row))
+                remote = remote.merge(order)
+            }
+            val merged = remote.merge(local)
+            if (merged == remote) return remote
+            val parent by lazy { folder("places") }
+            try {
+                for ((hash, move) in merged.moves) {
+                    if (remote.moves[hash] == move) continue
+                    val row = existing[hash]
+                    val obj = if (row == null) metadata("order-$hash.json", "order1", hash, parent) else JSONObject()
+                    obj.put("description", ShelfOrder(mapOf(hash to move)).encode())
+                    send(obj, row?.let(::id), row?.getString("etag"))
+                }
+                return merged
+            } catch (e: SyncHttpError) {
+                if (e.status != 412 && e.status != 404) throw e
+            }
+        }
+        error("Order changed")
     }
 
     override fun readProgress(doc: String): Pair<SyncRecord?, String?> {

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Optional native Robolectric render smoke. Run from the repository root after committing.
+# Only the disposable source tree uses a loopback AccountVault. Never builds an APK.
+set -euo pipefail
+root=$(mktemp -d)
+echo "Screenshots and test reports in $root"
+git archive HEAD app gradle gradlew gradle.properties build.gradle.kts settings.gradle.kts | tar -x -C "$root"
+pkg=com/ggumtak/readeraplus
+cp tools/ci/shelf/{fixture.py,RenderTest.kt} "$root/"
+git show a38bb0578d76cbb33b3448fa0dca057216428fa9:app/src/main/java/$pkg/data/LibrarySchema.kt | sed "s/object LibrarySchema/object PreviousSchema/" > "$root/PreviousSchema.kt"
+cd "$root"
+python3 fixture.py &
+server=$!
+trap 'kill "$server" 2>/dev/null || true' EXIT
+for i in {1..50}; do
+    if [[ -s port ]]; then break; fi
+    sleep .1
+done
+port=$(cat port)
+mv app/src/test original-tests
+mkdir -p "app/src/test/java/$pkg"
+mv PreviousSchema.kt RenderTest.kt "app/src/test/java/$pkg/"
+cat > "app/src/main/java/$pkg/sync/AccountVault.kt" <<KOTLIN
+package com.ggumtak.readeraplus.sync
+import android.content.Context
+internal object AccountVault {
+    fun read(c: Context): SyncAccount? = SyncAccount("http://127.0.0.1:$port", "test", "secret", "A", true)
+    fun clear(c: Context) {}
+    fun save(c: Context, a: SyncAccount) {}
+}
+KOTLIN
+cat >> app/build.gradle.kts <<'KOTLIN'
+
+android.testOptions.unitTests.isIncludeAndroidResources = true
+dependencies { testImplementation("org.robolectric:robolectric:4.14.1") }
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "3g"
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("shots", rootProject.projectDir.absolutePath)
+}
+KOTLIN
+bash gradlew testDebugUnitTest --tests '*RenderTest'

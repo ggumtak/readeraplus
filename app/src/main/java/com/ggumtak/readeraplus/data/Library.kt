@@ -102,6 +102,9 @@ object Library {
     fun books(query: LibraryQuery, sort: LibrarySort): List<Book> {
         val q = LibrarySql.booksQuery(query, sort)
         val list = db().queryList(q.sql, q.args.takeIf { it.isNotEmpty() }, BookRows::book)
+        if (sort == LibrarySort.MANUAL && query.shelf != Shelf.READING_NOW) {
+            return com.ggumtak.readeraplus.sync.ReadingSync.sorted(checkNotNull(appContext), list)
+        }
         return LibrarySql.sortBooks(list, query, sort)
     }
 
@@ -164,7 +167,7 @@ object Library {
      * mark and takes a row the user trashed out of the trash, so the file becomes a normal library entry again.
      * A library scan never passes it (it doesn't come through here).
      */
-    internal fun addOrUpdate(file: File, explicit: Boolean): Book? {
+    internal fun addOrUpdate(file: File, explicit: Boolean, detectMove: Boolean = true): Book? {
         val path = normalizePath(file.absolutePath)
         val f = File(path)
         val format = BookFormat.forFile(f.name) ?: return null
@@ -189,7 +192,7 @@ object Library {
         }
         if (existing != null && existing.sizeBytes == size && existing.modifiedAt == mtime) return existing
         val info = FileInfo(path, f.name, format, size, mtime)
-        if (existing == null) {
+        if (existing == null && detectMove) {
             // Moved with a file manager and opened before the next scan: keep the old entry's history (the scan
             // would otherwise see the new path as known and drop the old entry with its bookmarks / quotes). A
             // missing entry (trashed by the scanner) is matched too, and revived.
