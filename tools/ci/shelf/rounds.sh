@@ -11,7 +11,12 @@ server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
 for i in {1..100}; do [[ -s port ]] && break; sleep .1; done
 test -s port
-pdftoppm -r 72 -png sample.pdf page
+python3 - <<'PY'
+import resource, subprocess
+subprocess.run(['pdftoppm','-r','72','-png','sample.pdf','page'], check=True)
+with open('poppler-kib', 'w') as fp:
+    print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, file=fp)
+PY
 sha256sum sample.* receive.epub library/* > manifest
 shots=$PWD
 cd ..

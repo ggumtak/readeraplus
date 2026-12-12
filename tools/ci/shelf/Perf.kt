@@ -12,6 +12,7 @@ import com.ggumtak.readeraplus.reader.pdf.*
 import com.ggumtak.readeraplus.settings.*
 import com.ggumtak.readeraplus.sync.*
 import com.ggumtak.readeraplus.ui.library.LibraryActivity
+import com.ggumtak.readeraplus.ui.library.CoverLoader
 import java.io.File
 import java.util.concurrent.FutureTask
 import org.junit.Test
@@ -99,7 +100,7 @@ abstract class PerfBase {
             report("scroll", (System.nanoTime() - start) / 1e6)
         }
         report("scroll.last", list.lastVisiblePosition)
-        report("scroll.rssMiB", stat("status", "VmRSS") / 1024.0)
+        val covers = CoverLoader.field("cache") as android.util.LruCache<*, *>
         val item = FileShelf.open(c, checkNotNull(AccountVault.read(c))).list().single { it.name == "receive.epub" }
         val entry = CloudBooks.Entry(item, null, "A")
         for (ext in listOf("epub", "pdf")) {
@@ -141,7 +142,9 @@ abstract class PerfBase {
                     Thread(task).start()
                     waitUntil { task.isDone || dir.listFiles()!!.any { it.name.endsWith(".part") && it.length() > 0 } }
                 }
-                var peak = 0L
+                var pageBytes = 0L
+                var coverBytes = 0
+                PdfCalls.decodeBytes.set(0)
                 var heap = 0L
                 val runtime = Runtime.getRuntime()
                 repeat(32) {
@@ -150,11 +153,19 @@ abstract class PerfBase {
                     val start = System.nanoTime()
                     turn()
                     report("$name.turn", (System.nanoTime() - start) / 1e6)
-                    peak = maxOf(peak, stat("status", "VmRSS"))
+                    coverBytes = maxOf(coverBytes, covers.size())
+                    if (pdf) {
+                        val cache = activity.field("cache") as Map<*, *>
+                        pageBytes = maxOf(pageBytes, cache.values.sumOf {
+                            (it as PdfPageView.PageImage).bitmap.allocationByteCount.toLong()
+                        })
+                    }
                     heap = maxOf(heap, runtime.totalMemory() - runtime.freeMemory())
                     Thread.sleep(6)
                 }
-                report("$name.rssMiB", peak / 1024.0)
+                report("$name.pageBytes", pageBytes)
+                report("$name.coverBytes", coverBytes)
+                report("$name.decodeBytes", PdfCalls.decodeBytes.get())
                 report("$name.heapMiB", heap / 1048576.0)
                 if (load) {
                     val received = task.get()
@@ -166,7 +177,7 @@ abstract class PerfBase {
         }
         report("pdf.nativeOpens", PdfCalls.opens.get())
         report("pdf.renders", PdfCalls.renders.get())
-        report("read.hwmMiB", stat("status", "VmHWM") / 1024.0)
+
         val order = files.take(32).fold(ShelfOrder()) { o, f -> o.front(fixtureHash(f), f.length()) }
         prefs.edit().putString("order.v1", order.encode()).commit()
         repeat(3) {

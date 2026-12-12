@@ -1,5 +1,6 @@
 # 221과 PR #9 교차 측정
 
+이 문서는 e893bd4 기준입니다. 당시 측정 재현에는 해당 커밋의 도구를 사용하세요. [후속 제어 실험과 업데이트 검증](../isolation/README.md)
 [모든 실행과 개별 페이지 원자료](raw.tsv) · [합성 입력 SHA-256](manifest.txt) · [집계 코드](../../../tools/ci/shelf/compare.py) · [과거 측정](../performance/README.md)
 
 | 기호 | 앱 소스 | 비교 범위 |

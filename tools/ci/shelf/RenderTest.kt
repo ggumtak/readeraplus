@@ -30,6 +30,7 @@ import org.robolectric.*
 import org.robolectric.annotation.*
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], shadows = [PdfDocumentBridge::class, PdfPageBridge::class], qualifiers = "ko-w320dp-h600dp-mdpi")
@@ -117,6 +118,24 @@ class RenderTest {
             assertEquals(25, Library.book(local.id)!!.posOffset)
         }
         val pdfRow = label(s, "달 관찰 일지")
+        // Hold the disk lane. Main must still process cancellation and the retry.
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val held = s.scope.launch {
+            ShelfIO.read {
+                started.countDown()
+                check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            }.getOrThrow()
+        }
+        try {
+            waitFor { started.count == 0L }
+            check((pdfRow.parent.parent as View).performClick())
+            val cancel = label(s, "취소")
+            check(cancel.isShown && cancel.performClick())
+            label(s, "취소했습니다")
+            check(parts().isEmpty() && Shadows.shadowOf(s).nextStartedActivity == null)
+        } finally { release.countDown() }
+        waitFor { held.isCompleted }
         (pdfRow.parent.parent as View).performClick()
         var pdfLaunch: android.content.Intent? = null
         waitFor {
@@ -215,6 +234,7 @@ class PdfPageBridge {
     @Implementation fun render(target: Bitmap, clip: Rect?, transform: Matrix?, mode: Int) {
         PdfCalls.renders.incrementAndGet()
         val bitmap = checkNotNull(BitmapFactory.decodeFile(pages()[page.index].path))
+        PdfCalls.decodeBytes.set(bitmap.allocationByteCount)
         val canvas = Canvas(target)
         if (clip != null) canvas.clipRect(clip)
         canvas.drawBitmap(bitmap, transform ?: Matrix(), null)
@@ -223,6 +243,7 @@ class PdfPageBridge {
 }
 
 object PdfCalls {
+    val decodeBytes = java.util.concurrent.atomic.AtomicInteger()
     val opens = java.util.concurrent.atomic.AtomicInteger()
     val renders = java.util.concurrent.atomic.AtomicInteger()
 }

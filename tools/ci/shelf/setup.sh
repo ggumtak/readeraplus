@@ -24,3 +24,11 @@ tasks.withType<Test>().configureEach {
     systemProperty("testShelf", "http://127.0.0.1:" + rootProject.file("port").readText())
 }
 KOTLIN
+cat >> app/build.gradle.kts <<'KOTLIN'
+// Resolve the exact debug test classpath for independent JUnitCore forks.
+tasks.register("writeShelfClasspath") {
+    val debugSuite = project.tasks.named<Test>("testDebugUnitTest").get()
+    dependsOn(debugSuite.taskDependencies.getDependencies(debugSuite))
+    doLast { rootProject.file("cp").writeText(debugSuite.classpath.asPath) }
+}
+KOTLIN
