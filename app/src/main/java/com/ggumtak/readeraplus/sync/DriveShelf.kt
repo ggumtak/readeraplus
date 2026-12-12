@@ -184,13 +184,16 @@ internal class DriveShelf(
     override fun syncOrder(local: ShelfOrder): ShelfOrder {
         repeat(4) {
             val rows = search("order1")
-            val existing = rows.associateBy { key(it) }
-            var remote = ShelfOrder()
+            val existing = HashMap<String, JSONObject>()
+            val latest = HashMap<String, Move>()
             for (row in rows) {
-                val order = ShelfOrder.decode(row.getString("description"))
-                require(order.moves.keys.single() == key(row))
-                remote = remote.merge(order)
+                val move = ShelfOrder.decode(row.getString("description")).moves.values.single()
+                val hash = key(row)
+                require(move.hash == hash)
+                existing.putIfAbsent(hash, row)
+                latest[hash] = maxOf(latest[hash] ?: move, move, ShelfOrder.byTime)
             }
+            val remote = ShelfOrder(latest)
             val merged = remote.merge(local)
             if (merged == remote) return remote
             val parent by lazy { folder("places") }

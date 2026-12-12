@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.File
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.math.RoundingMode
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -31,8 +32,6 @@ internal data class Move(
 private fun fraction(id: String) = BigDecimal(BigInteger(id.replace("-", ""), 16), 39)
 
 internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
-    // A placeholder for an untouched book can never beat an explicit offline move.
-    private val byTime = compareBy<Move>({ !it.seed }, { it.clock }, { it.event }, { it.hash })
 
     private val ordered by lazy {
         moves.values.sortedWith(compareByDescending<Move> { it.position }.then(byTime.reversed())).map { it.hash }
@@ -63,7 +62,12 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
         val above = records.getValue(prefix.last().first).position
         val below = records.values.map { it.position }.filter { it < above }.maxOrNull() ?: above - BigDecimal.ONE
         val event = UUID.randomUUID().toString()
-        val rank = below + (above - below) * (BigDecimal("0.4") + fraction(event))
+        // Reserve a small decimal interval around the midpoint for the event id.
+        // Rounding the midpoint avoids accumulating 39 decimal places on every edit.
+        val gap = above - below
+        val scale = gap.scale() - gap.precision() + 2
+        val middle = (below + gap.multiply(BigDecimal("0.5"))).setScale(scale, RoundingMode.DOWN)
+        val rank = middle + fraction(event).scaleByPowerOfTen(-scale)
         records[hash] = Move(hash, size, clock, event, rank.stripTrailingZeros().toPlainString())
         return ShelfOrder(records)
     }
@@ -87,6 +91,9 @@ internal data class ShelfOrder(val moves: Map<String, Move> = emptyMap()) {
     }
 
     companion object {
+        // Inferred prefix positions must never replace explicit offline moves.
+        val byTime = compareBy<Move>({ !it.seed }, { it.clock }, { it.event }, { it.hash })
+
         fun decode(text: String): ShelfOrder {
             val obj = JSONObject(text)
             require(obj.getInt("v") == 1)

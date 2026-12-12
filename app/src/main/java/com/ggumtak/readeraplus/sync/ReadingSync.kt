@@ -183,7 +183,8 @@ internal object ReadingSync {
         val order = order(c)
         if (order.moves.isEmpty() || books.size < 2) return books
         val sizes = order.moves.values.mapTo(hashSetOf()) { it.size }
-        val snapshot = ShelfSnapshot(owner) { active() && owner(c) == owner }
+        val p = prefs(c)
+        val snapshot = ShelfSnapshot(owner) { active() && p.getString("account", null) == owner }
         // SQL already supplies title order. Bucket only the manually positioned subset.
         val placed = HashMap<String, MutableList<Book>>()
         val tail = ArrayList<Book>()

@@ -27,13 +27,15 @@ internal fun LibraryActivity.choosePosition(book: Book) {
         minHeight = dp(48)
         isEnabled = false
     }
+    val caption = label("", 15f).apply { labelFor = input.id }
     val form = vertical {
         setPadding(dp(20), dp(12), dp(20), dp(12))
         addView(label(book.title, 17f, bold = true))
         addView(info)
+        addView(caption)
         addView(input)
         if (CloudBooks.supportsFiles(context)) addView(label(
-            "순서를 맞추기 위해 앞에 놓인 책의 식별값과 크기도 공유합니다.", 14f))
+            "앞선 책의 식별값과 크기도 동기화합니다.", 14f))
     }
     val dialog = alert().setTitle("내 순서 위치 지정")
         .setView(ScrollView(this).apply { addView(form) })
@@ -52,8 +54,8 @@ internal fun LibraryActivity.choosePosition(book: Book) {
             return@launch
         }
         val n = plan.books.size
-        info.text = "모든 책 ${n}권 중 현재 ${plan.index + 1}번째"
-        input.hint = "새 위치 (1~$n)"
+        info.text = "모든 책 · 현재 ${plan.index + 1}번째"
+        caption.text = "새 위치 (1~$n)"
         input.contentDescription = "새 위치, 1부터 ${n}까지 숫자 입력"
         input.isEnabled = true
         move.isEnabled = true
