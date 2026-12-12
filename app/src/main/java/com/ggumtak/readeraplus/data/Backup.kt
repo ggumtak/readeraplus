@@ -55,7 +55,10 @@ object Backup {
      * notes file ([PdfNoteFiles]) is only marked ([BackupBook.sourceId]); the write reads the file when it reaches
      * the book.
      */
-    internal fun snapshot(context: Context, busy: () -> Boolean): Snapshot? {
+    internal fun snapshot(context: Context, busy: () -> Boolean): Snapshot? =
+        snapshot(context, busy, includeSettings = true)
+
+    internal fun snapshot(context: Context, busy: () -> Boolean, includeSettings: Boolean): Snapshot? {
         Library.init(context)
         Settings.init(context)
         val db = Library.db()
@@ -94,7 +97,7 @@ object Backup {
         val reader = Settings.reader
         val app = Settings.app
         val styles = Settings.userStyles
-        val settings = try {
+        val settings = if (!includeSettings) null else try {
             SettingsJson.settingsToJson(reader, app, java.util.TreeMap(Settings.raw().all), styles)
         } catch (t: Throwable) {
             Log.w(TAG, "settings export failed", t)
@@ -186,6 +189,24 @@ object Backup {
         data.settings?.let { applySettings(it) }
         InstallState.settleOffer(context)
         return matches.count { !it.placeholder }
+    }
+
+    /**
+     * For an offline transfer the caller has already verified the bytes and chosen the row IDs. Never
+     * resolve paths from the archive. Repeated IDs are intentional (separate notes for identical originals).
+     * Call inside the import transaction and invoke the returned work only AFTER committing it. A failed
+     * sidecar write is reported to the caller so the same archive can be retried.
+     */
+    internal fun mergeOffline(context: Context, data: BackupData, rows: List<Pair<Long, BackupBook>>): () -> Unit {
+        check(Library.db().inTransaction())
+        val notes = ArrayList<Pair<Long, String>>()
+        val matches = rows.map { (id, book) -> Match(id, book, fileFound = true) }
+        val remap = applyLibrary(data, matches, notes, offline = true)
+        return {
+            Library.notesChanged()
+            markTextPositions(context, remap, strict = true)
+            for ((id, text) in notes) OfflineMerge.writePdfNotes(PdfNoteFiles.dir(context), id, text)
+        }
     }
 
     private fun readLimited(input: InputStream): ByteArray {
@@ -311,6 +332,7 @@ object Backup {
         data: BackupData,
         matches: List<Match>,
         pdfNotes: MutableList<Pair<Long, String>>,
+        offline: Boolean = false,
     ): List<Pair<Long, Float>> {
         val db = Library.db()
         val now = System.currentTimeMillis()
@@ -324,23 +346,29 @@ object Backup {
                 return collectionIds.getOrPut(key) { Library.ensureCollection(this, name, now) }
             }
             for (n in data.collections) collection(n)
+            val stateQuery = if (offline) BackupSql.SELECT_OFFLINE_STATE else BackupSql.SELECT_BOOK_STATE
             for (m in matches) {
-                val b = m.backup
                 // A placeholder whose path turned up in the library meanwhile merges into that row like a match.
-                val placeholderId = if (m.placeholder) insertPlaceholder(b, now) else null
+                val placeholderId = if (m.placeholder) insertPlaceholder(m.backup, now) else null
                 val id = when {
                     !m.placeholder -> m.id
                     placeholderId != null -> placeholderId
-                    else -> queryFirst(LibrarySql.SELECT_ID_BY_PATH, args(b.path)) { it.getLong(0) } ?: continue
+                    else -> queryFirst(LibrarySql.SELECT_ID_BY_PATH, args(m.backup.path)) { it.getLong(0) } ?: continue
                 }
-                val cur = queryFirst(BackupSql.SELECT_BOOK_STATE, args(id)) { c ->
-                    BackupMerge.BookState(
+                val (b, r) = queryFirst(stateQuery, args(id)) { c ->
+                    val cur = BackupMerge.BookState(
                         lastReadAt = c.getLong(0), favorite = c.getInt(1) != 0, toRead = c.getInt(2) != 0,
                         haveRead = c.getInt(3) != 0, trashed = c.getInt(4) != 0, review = c.getString(5) ?: "",
                         reviewAt = c.getLong(6), encoding = c.getString(7) ?: "", missingAt = c.getLong(8),
                     )
-                } ?: continue
-                val r = BackupMerge.book(cur, b, m.fileFound, if (placeholderId != null) now else 0L)
+                    if (offline) {
+                        OfflineMerge.book(cur, m.backup, c.getInt(9), c.getInt(10), c.getFloat(11), c.getInt(12) != 0) {
+                            page -> pdfNotes += id to OfflineMerge.pageBookmark(page)
+                        }
+                    } else {
+                        m.backup to BackupMerge.book(cur, m.backup, m.fileFound, if (placeholderId != null) now else 0L)
+                    }
+                } ?: if (offline) error("가져올 책이 서재에서 사라졌습니다.") else continue
                 if (b.metaLocked && b.title.isNotBlank()) {
                     val series = b.series?.let { MetaInfo.clean(it, 500) }?.ifEmpty { null }
                     exec(
@@ -354,7 +382,7 @@ object Backup {
                     r.favorite, r.toRead, r.haveRead, r.trashed, r.review, r.reviewAt, r.encoding, r.missingAt,
                     b.readingSeconds, if (b.addedAt > 0) b.addedAt else Long.MAX_VALUE, id,
                 )
-                // Newer wins: an older backup doesn't move a position read later on this device.
+                // Legacy JSON uses read time. Offline transfer never replaces this device's reading position.
                 if (r.applyPosition) {
                     // The backup's own read time is the guard too: a row already read later keeps its place. Never
                     // later than now (a backup from a device with a fast clock must not stamp the row in the future).
@@ -371,7 +399,8 @@ object Backup {
                 }
                 if (b.bookmarks.isNotEmpty()) {
                     val existing = queryList(BackupSql.SELECT_BOOKMARKS_OF_BOOK, args(id), ::bookmark)
-                    val plan = BackupMerge.bookmarks(existing, b.bookmarks)
+                    val plan = if (offline) OfflineMerge.bookmarks(existing, b.bookmarks)
+                        else BackupMerge.bookmarks(existing, b.bookmarks)
                     for (bm in plan.inserts) {
                         insertRow(
                             BackupSql.INSERT_BOOKMARK,
@@ -390,11 +419,12 @@ object Backup {
                         insertRow(LibrarySql.LOG_INSERT, d.day, d.seconds, d.pages, d.chars, id)
                     }
                 }
-                restorePrefs(this, id, b, r)
+                restorePrefs(this, id, b, r, offline)
                 b.pdfNotes?.let { pdfNotes += id to it }
                 if (b.quotes.isNotEmpty()) {
                     val existing = queryList(BackupSql.SELECT_QUOTES_OF_BOOK, args(id), ::quote)
-                    val plan = BackupMerge.quotes(existing, b.quotes)
+                    val plan = if (offline) OfflineMerge.quotes(existing, b.quotes)
+                        else BackupMerge.quotes(existing, b.quotes)
                     for (q in plan.inserts) {
                         insertRow(
                             BackupSql.INSERT_QUOTE,
@@ -409,15 +439,23 @@ object Backup {
                     }
                 }
                 if (b.lookups.isNotEmpty()) {
-                    val existing = HashSet<String>()
-                    queryList(BackupSql.SELECT_LOOKUP_KEYS_OF_BOOK, args(id)) { c ->
-                        BackupMerge.lookupKey(c.getString(0) ?: "", c.getInt(1), c.getInt(2), c.getLong(3))
-                    }.forEach { existing += it }
-                    for ((l, key) in BackupMerge.lookups(existing, b.lookups, LookupWords::key)) {
+                    val additions = if (offline) {
+                        val existing = queryList(BackupSql.SELECT_OFFLINE_LOOKUPS, args(id)) { c ->
+                            BackupMerge.lookupKey(c.getString(0) ?: "", c.getInt(1), c.getInt(2), c.getLong(3)) to
+                                (c.getString(4) ?: "")
+                        }
+                        OfflineMerge.lookups(existing, b.lookups)
+                    } else {
+                        val existing = queryList(BackupSql.SELECT_LOOKUP_KEYS_OF_BOOK, args(id)) { c ->
+                            BackupMerge.lookupKey(c.getString(0) ?: "", c.getInt(1), c.getInt(2), c.getLong(3))
+                        }
+                        BackupMerge.lookups(existing.toHashSet(), b.lookups, LookupWords::key)
+                    }
+                    for ((l, key) in additions) {
                         insertRow(
                             BackupSql.INSERT_LOOKUP,
                             id, l.word, key, l.section, l.start, l.end, l.context, l.chapter, l.frac, l.sig, l.via,
-                            l.app, l.note, if (l.createdAt > 0) l.createdAt else now,
+                            l.app, l.note, if (offline || l.createdAt > 0) l.createdAt else now,
                         )
                     }
                 }
@@ -446,26 +484,28 @@ object Backup {
      * so the next open finds each place by its fraction instead of at (section, offset) of the old split. Written
      * after the library's transaction has committed, with `commit()` so an app restart right after keeps them.
      */
-    private fun markTextPositions(context: Context, remap: List<Pair<Long, Float>>) {
+    private fun markTextPositions(context: Context, remap: List<Pair<Long, Float>>, strict: Boolean = false) {
         if (remap.isEmpty()) return
         try {
             val e = context.getSharedPreferences(TEXT_POSITIONS_PREFS, Context.MODE_PRIVATE).edit()
             for ((id, progress) in remap) e.putString("b$id", BackupJson.staleTextPosition(progress))
-            e.commit()
+            if (!e.commit() && strict) error("텍스트 읽기 위치를 저장하지 못했습니다.")
         } catch (t: Throwable) {
+            if (strict) throw t
             Log.w(TAG, "text position marks failed", t)
         }
     }
 
     /** [b]'s prefs over the book's current row ([BackupJson.mergePrefs]); must run inside a transaction. */
-    private fun restorePrefs(db: SQLiteDatabase, id: Long, b: BackupBook, r: BackupMerge.BookResult) {
+    private fun restorePrefs(db: SQLiteDatabase, id: Long, b: BackupBook, r: BackupMerge.BookResult, offline: Boolean) {
         val current = db.queryFirst(BackupSql.SELECT_BOOK_PREFS, args(id)) { c ->
             PrefsRow(
                 if (c.isNull(0)) null else c.getString(0), c.getLong(1), if (c.isNull(2)) null else c.getString(2),
                 if (c.isNull(3)) null else c.getString(3),
             )
         }
-        val merged = BackupJson.mergePrefs(current, b.prefs, r.haveRead, r.deviceNewer)
+        val merged = if (offline) OfflineMerge.prefs(current, b.prefs, r)
+            else BackupJson.mergePrefs(current, b.prefs, r.haveRead, r.deviceNewer)
         if (merged == current) return
         // Deleted only when nothing is left, return_mark included (PrefsRow.isEmpty covers it): no column is lost.
         if (merged == null) {

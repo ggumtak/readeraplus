@@ -1,0 +1,48 @@
+Base 75dd5bf434a00bd69b8971e1cb2a98f293dd8da4 (public 235)
+App and test source 1515085d687d90f83f2bf0c5676224024dea219b
+JDK 17, Gradle --offline testDebugUnitTest assembleDebug
+BUILD SUCCESSFUL in 4m 17s
+Gradle testDebugUnitTest tests=2346 failures=0 skipped=0 errors=0
+OfflineArchiveTest 3 tests, 0 failures
+OfflineMergeTest 5 tests, 0 failures
+OfflinePreferencesTest 3 tests, 0 failures
+OfflineSourceTest 3 tests, 0 failures
+
+node --test tools/ai-dictionary/test.mjs
+tests 39
+suites 0
+pass 39
+fail 0
+cancelled 0
+skipped 0
+todo 0
+duration_ms 2133.261912
+
+Robolectric 4.14.1, SDK 29, local synthetic document provider, fresh JVM per case
+TCP and UDP blocked in runner, Android airplane mode, no active network
+Large PDF fields are in bytes. required and retry are estimated free space thresholds.
+Fresh JVM: OfflineConflictTest
+Time: 5.199
+OK (1 test)
+Fresh JVM: OfflineFailureTest
+Time: 5.479
+OK (1 test)
+Fresh JVM: OfflineLargeTest
+Large PDFs: archive=402672715 interruptedAt=167780775 maxRead=65536 heapLimit=335544320 required=419468419 retry=16786591
+Time: 13.701
+OK (1 test)
+Fresh JVM: OfflineExportTest
+Time: 6.046
+OK (1 test)
+Fresh JVM: OfflineImportTest
+Time: 5.488
+OK (1 test)
+Fresh JVM: OfflineRestartTest
+Time: 7.258
+OK (1 test)
+
+SHA-256 of synthetic source and restored originals
+327bb6dfd29267820ed58f7a00e2c867459f0a945b26960da72140598a31ead4  sample.epub
+6cb9ef13db3be482a22db4b138b9276be698b05934dc6194f3e35ea901fa8bc5  sample.pdf
+6cb9ef13db3be482a22db4b138b9276be698b05934dc6194f3e35ea901fa8bc5  tablet/files/offline-books/달/sample.pdf
+327bb6dfd29267820ed58f7a00e2c867459f0a945b26960da72140598a31ead4  tablet/files/offline-books/바다/sample.epub

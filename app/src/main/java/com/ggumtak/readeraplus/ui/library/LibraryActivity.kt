@@ -879,9 +879,9 @@ class LibraryActivity : Activity(), LibraryJobs.Listener {
             setPadding(dp(16), dp(12), dp(16), dp(12))
             visibility = View.GONE
         }
-        permPanel.addView(label("모든 파일 접근 권한이 필요합니다", 17f, bold = true), lp())
+        permPanel.addView(label("기기에서 책 찾기", 17f, bold = true), lp())
         permPanel.addView(
-            label("허용하면 기기에 있는 TXT·EPUB·PDF 책을 찾아 서재에 넣습니다.", 15f)
+            label("기기 전체를 검색하려면 모든 파일 접근 권한이 필요합니다. 오프라인 이전으로 가져온 책은 바로 읽을 수 있습니다.", 15f)
                 .apply { setPadding(0, dp(6), 0, dp(10)); setLineSpacing(0f, 1.2f) },
             lp(),
         )
