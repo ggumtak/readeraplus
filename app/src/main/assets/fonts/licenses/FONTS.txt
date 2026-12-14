@@ -10,6 +10,14 @@ The font files are not sold separately; they are bundled for use inside this app
 - Hakgyoansim Bareonbatang (학교안심 바른바탕) — Copyright (c) Korea Education and Research Information Service (KERIS). SIL OFL 1.1.
 - Pretendard — Copyright (c) Kil Hyung-jin, Reserved Font Name 'Pretendard'. SIL OFL 1.1 (see Pretendard-OFL.txt).
 - SUIT — Copyright (c) SUNN, Reserved Font Name SUIT. SIL OFL 1.1 (see SUIT-OFL.txt).
+- KoPub Batang (KoPub 바탕) — Copyright 2014 Ministry of Culture, Sports and Tourism and Korea Publishers Society
+  (kopus@kopus.org), with Reserved Font Name 'KoPub Dotum', 'KoPub Batang'. SIL OFL 1.1 (see KoPubBatang-OFL.txt).
+  The files are the edition published under the OFL in the Google Fonts repository (github.com/google/fonts,
+  ofl/kopubbatang: KoPubBatang-Regular.ttf, KoPubBatang-Bold.ttf, version 1.01), not the later KoPubWorld release.
+- Gowun Batang (고운바탕) — Copyright 2021 The Gowun Batang Project Authors
+  (https://github.com/yangheeryu/Gowun-Batang). SIL OFL 1.1 (see GowunBatang-OFL.txt).
+- Noto Sans KR (본고딕) — © 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. SIL OFL 1.1
+  (see NotoSansKR-OFL.txt). The file is NotoSansKR-Regular.otf from github.com/notofonts/noto-cjk (Sans/SubsetOTF/KR).
 
 Some fonts map characters to glyphs that have no outline (for example Hangul syllables outside KS X 1001). So
 that the device's own font draws those characters instead of a blank, the app may keep, in its private cache on
