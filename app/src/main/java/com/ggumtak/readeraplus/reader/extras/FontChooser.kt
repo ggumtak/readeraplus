@@ -6,8 +6,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -17,6 +20,7 @@ import android.widget.TextView
 import com.ggumtak.readeraplus.R
 import com.ggumtak.readeraplus.reader.ReaderActivity
 import com.ggumtak.readeraplus.reader.ReaderHost
+import com.ggumtak.readeraplus.render.FontGroups
 import com.ggumtak.readeraplus.render.FontInfo
 import com.ggumtak.readeraplus.render.FontManager
 import com.ggumtak.readeraplus.render.FontSource
@@ -24,6 +28,7 @@ import com.ggumtak.readeraplus.settings.Settings
 import com.ggumtak.readeraplus.ui.kit.Ink
 import com.ggumtak.readeraplus.ui.kit.alert
 import com.ggumtak.readeraplus.ui.kit.dp
+import com.ggumtak.readeraplus.ui.kit.groupLinePx
 import com.ggumtak.readeraplus.ui.kit.horizontal
 import com.ggumtak.readeraplus.ui.kit.icon
 import com.ggumtak.readeraplus.ui.kit.label
@@ -42,7 +47,8 @@ import kotlinx.coroutines.withContext
 /**
  * "글꼴" chooser: every font rendered in its own typeface, plus "글꼴 추가…" (SAF import through
  * [FontImportFragment]) and a shortcut to the font management page. From the reading-settings popup it is a compact
- * drop-down list under the row ([CompactList]); without an anchor, a dialog with a sample line per font.
+ * drop-down list under the row ([CompactList]); without an anchor, a dialog with a sample line per font. Both list
+ * the fonts under the [FontGroups] headers (웹소설 추천, 일반 글꼴, 내 글꼴).
  */
 internal object FontChooser {
     /** The sample line under each font's name, here and on 글꼴 관리 (every Hangul shape class, Latin, digits). */
@@ -95,11 +101,16 @@ internal object FontChooser {
         currentId: String,
         onPick: (String) -> Unit,
     ) {
-        val rows = ArrayList<ListEntry>(entries.size + 2)
-        for ((font, tf) in entries) {
-            val note = sourceNote(font.source)
-            rows += ListEntry(font.name, checked = font.id == currentId, typeface = tf, note = note) { onPick(font.id) }
+        val sections = FontGroups.sections(entries) { it.first }
+        val rows = ArrayList<ListEntry>(entries.size + sections.size + 2)
+        for (s in sections) {
+            rows += ListEntry(s.group.label, header = true) {}
+            for ((font, tf) in s.items) {
+                val note = sourceNote(font.source)
+                rows += ListEntry(font.name, checked = font.id == currentId, typeface = tf, note = note) { onPick(font.id) }
+            }
         }
+        // The actions stay last, outside the groups (CompactList draws the black line above them).
         rows += ListEntry("글꼴 추가…", action = true) { FontImportFragment.start(activity, onPick) }
         rows += ListEntry("글꼴 관리", action = true) { openFonts(activity) }
         CompactList.show(activity, anchor, rows, widthPx, rightInsetPx)
@@ -117,14 +128,45 @@ internal object FontChooser {
         }
     }
 
+    /** A line of the dialog's list: a group header ([header] set) or a font. */
+    private class DialogRow(val header: String?, val font: FontInfo?, val typeface: Typeface?)
+
+    /**
+     * The dialog's list flattened: each group's header, then its fonts. Positions in the adapter (taps, the first
+     * [android.widget.ListView.setSelection]) are positions in this list, headers included.
+     */
+    private fun dialogRows(entries: List<Pair<FontInfo, Typeface?>>): List<DialogRow> {
+        val sections = FontGroups.sections(entries) { it.first }
+        val out = ArrayList<DialogRow>(entries.size + sections.size)
+        for (s in sections) {
+            out += DialogRow(s.group.label, null, null)
+            for ((font, tf) in s.items) out += DialogRow(null, font, tf)
+        }
+        return out
+    }
+
     private fun showDialog(activity: Activity, entries: List<Pair<FontInfo, Typeface?>>, currentId: String, onPick: (String) -> Unit) {
+        val items = dialogRows(entries)
         val adapter = object : BaseAdapter() {
-            override fun getCount() = entries.size
-            override fun getItem(position: Int) = entries[position]
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
             override fun getItemId(position: Int) = position.toLong()
+            override fun getViewTypeCount() = 2
+            override fun getItemViewType(position: Int) = if (items[position].header != null) TYPE_HEADER else TYPE_FONT
+            // Headers can't be tapped; ListView then also leaves out the dividers next to them.
+            override fun areAllItemsEnabled() = false
+            override fun isEnabled(position: Int) = items[position].header == null
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = items[position]
+                if (item.header != null) {
+                    val h = (convertView as? TextView) ?: buildHeader(activity)
+                    h.text = item.header
+                    setHeaderLine(activity, h, line = position > 0)
+                    return h
+                }
                 val row = (convertView as? LinearLayout) ?: buildRow(activity)
-                val (font, tf) = entries[position]
+                val font = item.font!!
+                val tf = item.typeface
                 val name = row.findViewWithTag<TextView>("name")
                 val sample = row.findViewWithTag<TextView>("sample")
                 val src = row.findViewWithTag<TextView>("src")
@@ -143,8 +185,9 @@ internal object FontChooser {
         val dialog = activity.alert()
             .setTitle("글꼴")
             .setAdapter(adapter) { d, which ->
+                val font = items.getOrNull(which)?.font ?: return@setAdapter
                 d.dismiss()
-                onPick(entries[which].first.id)
+                onPick(font.id)
             }
             .setNeutralButton("글꼴 추가…") { _, _ -> FontImportFragment.start(activity, onPick) }
             .setPositiveButton("글꼴 관리") { _, _ -> openFonts(activity) }
@@ -157,10 +200,35 @@ internal object FontChooser {
             dividerHeight = 1
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalFadingEdgeEnabled = false
-            val idx = entries.indexOfFirst { it.first.id == currentId }
+            val idx = items.indexOfFirst { it.font?.id == currentId }
             if (idx > 2) setSelection(idx - 2)
         }
     }
+
+    /** A group header of the dialog: 15 sp bold black on the font rows' 20 dp start line, a heading for TalkBack. */
+    private fun buildHeader(activity: Activity): TextView = activity.label("", 15f, bold = true, maxLines = 1).apply {
+        if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+
+    /**
+     * Every header but the first gets the black group rule ([groupLinePx]) along its top; set on each bind, since
+     * the list reuses header views at other positions.
+     */
+    private fun setHeaderLine(activity: Activity, h: TextView, line: Boolean) {
+        val lineH = if (line) activity.groupLinePx() else 0
+        h.background = if (line) {
+            LayerDrawable(arrayOf(ColorDrawable(Ink.LINE))).apply {
+                setLayerGravity(0, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+                setLayerHeight(0, lineH)
+            }
+        } else {
+            null
+        }
+        h.setPadding(activity.dp(20), activity.dp(12) + lineH, activity.dp(16), activity.dp(6))
+    }
+
+    private const val TYPE_FONT = 0
+    private const val TYPE_HEADER = 1
 
     /** Where a font comes from, beside its name: the bundled ones need no note. */
     private fun sourceNote(source: FontSource): String? = when (source) {

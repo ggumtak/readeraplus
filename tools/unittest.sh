@@ -49,6 +49,10 @@ CP="$TC/android-all-15.jar:$TC/kotlinx-coroutines-core-jvm-1.9.0.jar:$TC/junit-4
 # Gradle puts Maven org.json (testImplementation, declared first) ahead of android-all; mirror that when it is installed,
 # so a test that leans on the Android JSONObject's insertion order fails here as it does in CI.
 [ -f "$TC/json-20240303.jar" ] && CP="$TC/json-20240303.jar:$CP"
+# Compile-only jars of the app's other dependencies, when installed: classes.jar of each Play services AAR
+# (com.google.android.gms:play-services-auth and what its POM lists, from dl.google.com/dl/android/maven2) as
+# $TC/extra/<artifact>.jar. Without them the sync/Drive* files do not compile here; CI builds with Gradle.
+for j in "$TC"/extra/*.jar; do [ -f "$j" ] && CP="$CP:$j"; done
 status=0
 "$TC/kotlinc/bin/kotlinc" -nowarn -jvm-target 17 -Xjdk-release=17 -no-reflect -cp "$CP" -d "$OUT/classes" \
   "$OUT/src" "$OUT/test" "$OUT/gen" > "$OUT/compile.log" 2>&1 || status=$?

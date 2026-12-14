@@ -12,15 +12,35 @@ package com.ggumtak.readeraplus.render
  * and a few advances moved (₩ 0.95 → 1.0 em; ‼ ㊞ ㏋ → 0.928 em; Bold ㊔ ㊥ 0.969 → 0.95 em). Cached page counts are
  * keyed by the asset path, so they were counted again anyway. `HollowGlyphsTest` keeps every bundled file from drawing
  * Hanja or 、 。 blank.
+ *
+ * KoPub 바탕 is the OFL release 1.01 from the Google Fonts repository (ofl/kopubbatang), 고운바탕 comes from
+ * ofl/gowunbatang, and 본고딕 is NotoSansKR-Regular.otf of notofonts/noto-cjk (Sans/SubsetOTF/KR). A font without a
+ * bold file (리디바탕, 이롭게 바탕, 고운바탕, 본고딕) gets its bold drawn as a thicker stroke, as before.
  */
 object FontCatalog {
-    class Bundled(val id: String, val name: String, val regular: String, val bold: String?, val serif: Boolean)
+    /**
+     * One bundled font. [webNovel]: listed under "웹소설 추천" (fonts known to read well in long web novels), the rest
+     * under "일반 글꼴" ([FontGroups]). The id and the file paths are the keys of saved settings and cached page counts.
+     */
+    class Bundled(
+        val id: String,
+        val name: String,
+        val regular: String,
+        val bold: String?,
+        val serif: Boolean,
+        val webNovel: Boolean = false,
+    )
 
     val BUNDLED: List<Bundled> = listOf(
-        Bundled("ridibatang", "리디바탕", "fonts/RIDIBatang.otf", null, true),
-        Bundled("nanummyeongjo", "나눔명조", "fonts/NanumMyeongjo.ttf", "fonts/NanumMyeongjoBold.ttf", true),
-        Bundled("maruburi", "마루 부리", "fonts/MaruBuri-Regular.otf", "fonts/MaruBuri-Bold.otf", true),
-        Bundled("iropkebatang", "이롭게 바탕", "fonts/IropkeBatangM.otf", null, true),
+        // 웹소설 추천
+        Bundled("ridibatang", "리디바탕", "fonts/RIDIBatang.otf", null, true, webNovel = true),
+        Bundled("nanummyeongjo", "나눔명조", "fonts/NanumMyeongjo.ttf", "fonts/NanumMyeongjoBold.ttf", true, webNovel = true),
+        Bundled("kopubbatang", "KoPub 바탕", "fonts/KoPubBatang-Regular.ttf", "fonts/KoPubBatang-Bold.ttf", true, webNovel = true),
+        Bundled("maruburi", "마루 부리", "fonts/MaruBuri-Regular.otf", "fonts/MaruBuri-Bold.otf", true, webNovel = true),
+        Bundled("iropkebatang", "이롭게 바탕", "fonts/IropkeBatangM.otf", null, true, webNovel = true),
+        Bundled("gowunbatang", "고운바탕", "fonts/GowunBatang-Regular.ttf", null, true, webNovel = true),
+        Bundled("notosanskr", "본고딕", "fonts/NotoSansKR-Regular.otf", null, false, webNovel = true),
+        // 일반 글꼴
         Bundled("bareonbatang", "학교안심 바른바탕", "fonts/HakgyoansimBareonbatangR.otf", "fonts/HakgyoansimBareonbatangB.otf", true),
         Bundled("nanumbarungothic", "나눔바른고딕", "fonts/NanumBarunGothic.otf", "fonts/NanumBarunGothicBold.otf", false),
         Bundled("pretendard", "프리텐다드", "fonts/Pretendard-Regular.otf", "fonts/Pretendard-Bold.otf", false),
