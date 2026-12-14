@@ -232,7 +232,10 @@ internal class AboutPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
     /** A license file's name in Korean (an unknown file keeps its own name). */
     private fun licenseTitle(file: String): String = when (file) {
         "FONTS.txt" -> "글꼴 목록과 저작권"
+        "GowunBatang-OFL.txt" -> "고운바탕 라이선스"
+        "KoPubBatang-OFL.txt" -> "KoPub 바탕 라이선스"
         "NanumFonts-OFL.txt" -> "나눔 글꼴 라이선스"
+        "NotoSansKR-OFL.txt" -> "본고딕 라이선스"
         "OFL-1.1.txt" -> "SIL 오픈 폰트 라이선스 1.1"
         "Pretendard-OFL.txt" -> "프리텐다드 라이선스"
         "SUIT-OFL.txt" -> "SUIT 라이선스"

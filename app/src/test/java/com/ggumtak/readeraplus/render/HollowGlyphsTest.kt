@@ -301,6 +301,11 @@ class HollowGlyphsTest {
             "fonts/IropkeBatangM.otf" to (1 to 0x20AC), // €
             "fonts/RIDIBatang.otf" to (0 to 0),
             "fonts/Pretendard-Regular.otf" to (0 to 0),
+            // Added 2026-12 (웹소설 추천), measured with HollowGlyphs.scan: nothing blank, nothing to repair.
+            "fonts/KoPubBatang-Regular.ttf" to (0 to 0),
+            "fonts/KoPubBatang-Bold.ttf" to (0 to 0),
+            "fonts/GowunBatang-Regular.ttf" to (0 to 0),
+            "fonts/NotoSansKR-Regular.otf" to (0 to 0),
         )
         for ((path, e) in expected) {
             val s = bundled(path)

@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.LayerDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -53,6 +54,9 @@ internal object Compact {
     const val LINE_INSET_DP = 12
     const val LIST_ROW_DP = 48
     const val LIST_SP = 16f
+    /** A group header of a list ([ListEntry.header]): lower than the rows it heads, not a touch target. */
+    const val LIST_HEADER_DP = 36
+    const val LIST_HEADER_SP = 15f
 }
 
 /**
@@ -96,13 +100,17 @@ internal fun Context.compactLabelBlock(title: String, summary: String? = null): 
 internal fun Context.compactIcon(iconRes: Int, description: String, onClick: (View) -> Unit): ImageButton =
     flatIcon(iconRes, description, sizeDp = Compact.STEP_DP, onClick = onClick)
 
-/** One entry of a [CompactList]. [checked] null = no radio mark; [typeface] renders the label in that face. */
+/**
+ * One entry of a [CompactList]. [checked] null = no radio mark; [typeface] renders the label in that face. [header]:
+ * a group's title (bold black, cannot be tapped, a heading for TalkBack); its [onClick] is never called.
+ */
 internal class ListEntry(
     val label: String,
     val checked: Boolean? = null,
     val typeface: Typeface? = null,
     val note: String? = null,
     val action: Boolean = false,
+    val header: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -110,7 +118,8 @@ internal class ListEntry(
  * Compact drop-down list for the settings popup: 48 dp rows, 16 sp text, [widthPx] wide (≤ the popup), at most
  * [maxHeightFraction] of the screen tall (scrolls; e.g. 0.8 for long lists), its right edge [rightInsetPx] inside [anchor]'s, under the anchor (or above it
  * when there is no room below). The checked row is scrolled into view. Tracked for [ReaderPanels.dismissAll].
- * Returns null when it cannot be shown.
+ * Header entries are 36 dp group titles with a black line above all but the first. Every height here is measured
+ * (no row count × 48 dp), so mixed row heights size and scroll the list right. Returns null when it cannot be shown.
  */
 internal object CompactList {
     fun show(
@@ -133,6 +142,10 @@ internal object CompactList {
         val list = activity.vertical { setBackgroundColor(Ink.WHITE) }
         var checkedRow: View? = null
         entries.forEachIndexed { i, e ->
+            if (e.header) {
+                list.addView(headerRow(activity, e.label, topLine = i > 0), lp())
+                return@forEachIndexed
+            }
             val row = activity.horizontal {
                 minimumHeight = activity.dp(Compact.LIST_ROW_DP)
                 setPadding(activity.dp(Compact.PAD_DP), activity.dp(2), activity.dp(10), activity.dp(2))
@@ -197,6 +210,23 @@ internal object CompactList {
         } catch (_: RuntimeException) {
             // BadTokenException / IllegalStateException: the reader window is going away.
             null
+        }
+    }
+
+    /**
+     * A group title: bold black text on the rows' start line, under the same full-width black line as the actions'
+     * group. Not clickable (no press state, no click sound), so a tap on it does nothing and leaves the list open.
+     */
+    private fun headerRow(activity: Activity, text: String, topLine: Boolean): View {
+        val t = activity.label(text, Compact.LIST_HEADER_SP, bold = true, maxLines = 1).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }
+        return activity.horizontal {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = activity.dp(Compact.LIST_HEADER_DP)
+            setPadding(activity.dp(Compact.PAD_DP), activity.dp(2), activity.dp(10), activity.dp(2))
+            background = activity.compactRowBackground(pressable = false, topLine = topLine)
+            addView(t, lp(0, WRAP_CONTENT, 1f))
         }
     }
 }

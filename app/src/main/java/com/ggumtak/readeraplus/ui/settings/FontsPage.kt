@@ -12,6 +12,7 @@ import android.widget.TextView
 import com.ggumtak.readeraplus.R
 import com.ggumtak.readeraplus.reader.extras.FontChooser
 import com.ggumtak.readeraplus.render.FontCatalog
+import com.ggumtak.readeraplus.render.FontGroups
 import com.ggumtak.readeraplus.render.FontInfo
 import com.ggumtak.readeraplus.render.FontManager
 import com.ggumtak.readeraplus.render.FontSource
@@ -35,11 +36,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * "글꼴 관리": 읽기 글꼴 (every font with a sample in its own face; tap = use for reading, delete the fonts added to
- * the app) and 글꼴 추가 (import .ttf/.otf/.ttc via SAF, read the Fonts folder of the internal storage again).
+ * "글꼴 관리": the fonts in their [FontGroups] groups (웹소설 추천, 일반 글꼴, 내 글꼴; every font with a sample in
+ * its own face; tap = use for reading, delete the fonts added to the app) and 글꼴 추가 (import .ttf/.otf/.ttc via SAF,
+ * read the Fonts folder of the internal storage again).
  */
 internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity.PAGE_FONTS, "글꼴 관리") {
-    private lateinit var listBox: LinearLayout
+    private lateinit var body: LinearLayout
+    private lateinit var addRow: View
     private var rescanRow: View? = null
     private var loadGen = 0
     private var destroyed = false
@@ -49,18 +52,37 @@ internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
     }
 
     override fun build(): View {
-        val body = ctx.pageBody()
-        body.section("읽기 글꼴")
-        listBox = ctx.vertical().also(body::addView)
-        body.section("글꼴 추가")
-        body.addView(ctx.row("글꼴 파일 추가", "TTF · OTF · TTC · 여러 개 선택 가능", ctx.icon(R.drawable.ic_add, 24)) {
+        body = ctx.pageBody()
+        addRow = ctx.row("글꼴 파일 추가", "TTF · OTF · TTC · 여러 개 선택 가능", ctx.icon(R.drawable.ic_add, 24)) {
             pickFonts()
-        })
+        }
         rescanRow = ctx.row("Fonts 폴더 다시 읽기", rescanSummary(), ctx.icon(R.drawable.ic_refresh, 24)) {
             rescan()
-        }.also(body::addView)
+        }
         load()
         return ctx.pageScroll(body)
+    }
+
+    /**
+     * Rebuilds the whole page: [fonts] adds the font groups (each header through [section]), then 글꼴 추가 under its
+     * own header with the same two row views. All of it lives in [body] because [section] only draws its gap and rule
+     * after an earlier header of the same container: a separate font box would cost 글꼴 추가 its line, and rebuilding
+     * from scratch keeps a reload from stacking headers.
+     */
+    private fun rebuild(fonts: (LinearLayout) -> Unit) {
+        body.removeAllViews()
+        rows.clear()
+        missingNote = null
+        fonts(body)
+        body.section("글꼴 추가")
+        body.addView(addRow)
+        rescanRow?.let(body::addView)
+    }
+
+    /** While the list is loading (or could not be read): one header over a note, so 글꼴 추가 keeps its place and line. */
+    private fun showNote(text: String) = rebuild { b ->
+        b.section("읽기 글꼴")
+        b.addView(ctx.note(text))
     }
 
     /** The Fonts folder is read in place, which needs all-files access. */
@@ -96,10 +118,7 @@ internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
      */
     private fun load() {
         val gen = ++loadGen
-        listBox.removeAllViews()
-        rows.clear()
-        missingNote = null
-        listBox.addView(ctx.note("불러오는 중…"))
+        showNote("불러오는 중…")
         activity.scope.launch {
             val fonts = withContext(Dispatchers.IO) { runCatching { FontManager.fonts() }.getOrDefault(emptyList()) }
             if (destroyed || gen != loadGen) return@launch
@@ -129,20 +148,22 @@ internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
     }
 
     private fun fill(fonts: List<FontInfo>, faces: Map<String, Typeface>) {
-        listBox.removeAllViews()
-        rows.clear()
-        missingNote = null
         val current = Settings.reader.fontId
         shownFontId = current
         if (fonts.isEmpty()) {
-            listBox.addView(ctx.note("글꼴 목록을 읽지 못했습니다."))
+            showNote("글꼴 목록을 읽지 못했습니다.")
             return
         }
         val userDir = File(activity.filesDir, "fonts").absolutePath
-        for (f in fonts) listBox.addView(fontRow(f, faces[f.id], f.id == current, f.path.startsWith("$userDir/")))
-        if (fonts.none { it.id == current }) {
-            val fallback = fonts.firstOrNull { it.id == FontCatalog.DEFAULT_ID }?.name ?: "나눔명조"
-            missingNote = ctx.note("사용하던 글꼴을 찾을 수 없어 기본 글꼴($fallback)로 읽습니다.").also(listBox::addView)
+        rebuild { b ->
+            for (s in FontGroups.sections(fonts) { it }) {
+                b.section(s.group.label)
+                for (f in s.items) b.addView(fontRow(f, faces[f.id], f.id == current, f.path.startsWith("$userDir/")))
+            }
+            if (fonts.none { it.id == current }) {
+                val fallback = fonts.firstOrNull { it.id == FontCatalog.DEFAULT_ID }?.name ?: "나눔명조"
+                missingNote = ctx.note("사용하던 글꼴을 찾을 수 없어 기본 글꼴($fallback)로 읽습니다.").also(b::addView)
+            }
         }
     }
 
@@ -190,7 +211,7 @@ internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
     private fun markSelected(id: String) {
         shownFontId = id
         for ((rid, v) in rows) v.check.visibility = if (rid == id) View.VISIBLE else View.INVISIBLE
-        if (rows.containsKey(id)) missingNote?.let { listBox.removeView(it); missingNote = null }
+        if (rows.containsKey(id)) missingNote?.let { body.removeView(it); missingNote = null }
     }
 
     /** The moved check mark is the feedback (no toast). */
@@ -255,8 +276,7 @@ internal class FontsPage(a: SettingsActivity) : SettingsPage(a, SettingsActivity
 
     private fun import(uris: List<Uri>) {
         val appCtx = activity.applicationContext
-        listBox.removeAllViews()
-        listBox.addView(ctx.note("글꼴을 추가하는 중…"))
+        showNote("글꼴을 추가하는 중…")
         activity.scope.launch {
             val added = ArrayList<FontInfo>()
             val failed = ArrayList<String>()
